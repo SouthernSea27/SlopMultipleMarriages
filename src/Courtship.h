@@ -1,0 +1,112 @@
+#pragma once
+
+// Second and later marriages (the first one stays vanilla): Maramal's permission and donation, the
+// engagement, the wedding planner (venue, officiant, guests), the wedding quest SMMWed with its copied
+// vanilla ceremony scene, and the "Mark Wedding Venue" power.
+namespace MM
+{
+	struct Venue
+	{
+		std::string                name;
+		std::array<RE::FormID, 6>  markers{};   // center, officiant, lover, guest side A, guest side B, player spot
+	};
+
+	struct CourtshipStatus
+	{
+		std::string fiance;
+		std::string receptionSpouse;
+		int         stage{ 0 };            // see Courtship::Stage
+		float       ceremonyDay{ 0.0f };
+		std::string venue;
+		std::string officiant;
+		bool        maramalFound{ false };
+		bool        papyrusUtil{ false };
+		bool        vanillaUsed{ false };  // the vanilla marriage is taken (married or engaged the vanilla way)
+		bool        vanillaEngaged{ false };
+		bool        vanillaAvailable{ true };  // the vanilla courtship quest runs in this save
+		std::string finSpouse;
+		int         spouseCount{ 0 };
+		int         price{ 0 };
+		bool        permission{ false };
+		bool        canRemarry{ false };
+		float       waited{ 0.0f };
+		int         guestsArrived{ 0 };
+		std::vector<std::pair<std::string, std::string>> guests;   // name, why
+		std::vector<std::string> venues;                          // 0 = Temple of Mara
+		int         plannedVenue{ 0 };
+		bool        officiantIsCustom{ false };
+	};
+
+	class Courtship
+	{
+	public:
+		enum class Stage : int { kNone = 0, kEngaged, kArranged, kGathering, kCeremony, kReception };
+
+		static Courtship& Get();
+
+		// game thread
+		void OnDataLoaded();
+		void OnGameLoaded();
+		void Update();                                         // 1 s tick
+		void OnInfo(RE::Actor* a_speaker, RE::FormID a_localInfo);
+		void OnSpellCast(RE::FormID a_spell);
+		void OnReceptionSpouseMoved(RE::FormID a_spouse);
+		void EndReception();
+		void SummonMaramal();
+		void ClearEngagement(bool a_notify);
+		void AddAmulet();
+		void Arrange();                                        // planner button (or Maramal's line)
+		void ResetVanillaMarriage();
+		void SetPlannedVenue(int a_index);
+		void SetOfficiantFromCrosshair();
+		void SetOfficiantMaramal();
+		void ForgetVenue(int a_index);                         // 1.. (the temple can't be removed)
+
+		// any thread
+		[[nodiscard]] RE::Actor*      Fiance() const;
+		[[nodiscard]] CourtshipStatus Status() const;
+
+		void Save(SKSE::SerializationInterface* a_intfc) const;
+		void Load(SKSE::SerializationInterface* a_intfc, std::uint32_t a_version);
+		void Revert();
+
+	private:
+		void Engage(RE::Actor* a_actor);
+		void PayPermission();
+		void BeginGathering();
+		void StartCeremony();
+		void FinishCeremony(bool a_married);
+		void PutOff(const char* a_why);
+		void SyncGlobals();
+		void RefreshStatus();
+		void MarkVenue();
+		void ApplySeatLimit();
+		void ReleaseGuests();
+		bool ResolveVenue(int a_index, std::array<RE::TESObjectREFR*, 6>& a_out) const;
+		[[nodiscard]] RE::Actor* Officiant() const;
+		[[nodiscard]] std::vector<Venue> AllVenues() const;   // temple first
+
+		mutable std::recursive_mutex lock_;
+		RE::FormID              fiance_{ 0 };
+		RE::FormID              receptionSpouse_{ 0 };
+		Stage                   stage_{ Stage::kNone };
+		float                   ceremonyDay_{ 0.0f };
+		bool                    permission_{ false };
+		std::vector<Venue>      venues_;                       // marked with the power (temple not stored)
+		int                     plannedVenue_{ 0 };
+		RE::FormID              officiant_{ 0 };               // 0 = Maramal
+		int                     venue_{ 0 };                   // venue of the arranged wedding
+		std::vector<RE::FormID> guests_;
+		std::vector<std::uint32_t> guestSlots_;                // alias ID parallel to guests_
+		std::vector<std::pair<std::string, std::string>> guestNames_;
+
+		// runtime
+		float                   waited_{ 0.0f };
+		int                     arrived_{ 0 };
+		float                   ceremonyTime_{ 0.0f };
+		float                   receptionTime_{ 0.0f };
+		bool                    teleported_{ false };
+		bool                    closingSpeechDone_{ false };
+		CourtshipStatus         cachedStatus_{};
+	};
+}

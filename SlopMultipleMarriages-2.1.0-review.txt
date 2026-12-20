@@ -1,0 +1,69 @@
+Slop Multiple Marriages 2.1.0 - code review
+Compared against 2.0.6 and against SFF-SMM-Shared-Homes-Recommendation.md (SMM-only version).
+Review only: no code was changed.
+Date: 2026-12-19
+
+BUILD / PACKAGE  (confirmed)
+- build.status ok; no warnings from mod code. 815 voice files, 0 lines without voice.
+- SlopMultipleMarriages-2.1.0.zip (861 entries) + separate 2.1.0-source.zip + PDB in C:\dev\_build\...\release.
+  Nothing overwritten this time. SFF untouched (only SMM files changed).
+- Changed: README, INI, Config.cpp/.h, Spouses.cpp/.h, UI.cpp, main.cpp (co-save Spouses record v3), version.txt.
+  ESP, dialogue map, voice map, Courtship.cpp unchanged.
+
+MATCHES THE SPEC  (confirmed)
+- Toggle "Last chosen home wins (Slop Follower Framework)", INI [Compatibility] HomeLastChoiceWithSFF=1, default on;
+  help text and README row word for word.
+- Saved fields homeChosenAt / sffRecruitedAt / homeFromSFF, record v3, read only for v>=3, older saves default -1/false.
+  Home enum untouched.
+- Recruit/dismiss detection, 10 x 1 s check with Later(), GetCurrentPackage() == vanilla sandbox, retry when 3D loads,
+  decision logged with both timestamps.
+- Explicit choices (SetHome, SendToMarriageHome, FIN_Wed/FIN_Move dialogue) set homeChosenAt and remove SFF's
+  leftover only when the spouse isn't SFF-managed (wait package safe). Marry/Register/load paths don't count.
+- ApplyHome stops at ClearHome while homeFromSFF; "Lives at" shows "Slop Follower Framework home"; leftover warning,
+  "!" marker and Send to marriage home hidden with the toggle on; Compatibility tab status line.
+- Toggle off keeps 2.0.6 behaviour. Small improvement: Send to marriage home no longer strips SFF's wait package
+  from a spouse who is still following.
+- ReapplyAll now sets sffManaged from the faction before the first tick, so loading a save doesn't fake a
+  "joined SFF" event and reset sffRecruitedAt. Good.
+
+FINDINGS
+MEDIUM 1. "Unknown" marriage home is treated as newer than SFF's  [confirmed by code trace]
+   ResolveSffHomeDecision: SFF wins only if homeChosenAt < sffRecruitedAt. When both are -1, SMM wins.
+   This happens in two situations:
+   a) Upgrade: a spouse who was already following when you installed 2.1.0 (v2 save, so both are -1) has an SFF home.
+      On dismissal SMM wins and strips the SFF home. 2.0.6 let SFF win here.
+   b) New load-time check (ReapplyAll, not in the spec, which said "only right after an SFF dismissal"): someone was
+      dismissed by SFF with a custom home and married later (the wedding isn't a home choice, so both are -1). On the
+      next load the vanilla sandbox is detected and SMM wins, sending them off their SFF home. By the
+      "last choice wins" rule, the SFF home should stay.
+   Fix (one line): SFF wins if `homeChosenAt < 0 || homeChosenAt < sffRecruitedAt`. A spouse with an explicit SMM
+   choice already had the leftover removed when the choice was made (toggle on), so they don't reach this check.
+   Then the load-time check is safe to keep.
+
+LOW 2. Retry after the 3D loads may run before the AI re-evaluates  [hypothesis]
+   TickSpouse runs the retry on the first tick where `loaded` is true. Right after loading, GetCurrentPackage() may
+   still be the old or default package; pending is then cleared and the SFF home is missed. The spouse then follows the
+   2.0.6 behaviour (SFF override still active, no label). Suggest: try 2-3 ticks after the 3D loads before clearing
+   pending. Check the log line "SFF home 3D-loaded retry ... curPkg=" in game.
+
+LOW 3. False hit if a spouse's own AI uses SandboxCurrentLocation1024  [hypothesis]
+   A spouse with "Their own home" whose default package list contains 0x000BFB6B would be read as having an SFF
+   home after an SFF dismissal (or at load). The only effect is the label "Slop Follower Framework home" (ClearHome
+   or the override removal do nothing harmful). Leave it unless it shows up.
+
+LOW 4. Notification wording: in the 1a case (both -1) "chosen after the SFF one" is shown although nothing was
+   chosen. Goes away with fix 1.
+
+HOUSEKEEPING (unchanged from before)
+- SlopMultipleMarriages-2.0.6-source.zip was rewritten after the 2.0.6 build (now 17.5 MB). The 2.1.0 source zip
+  is a normal 181 KB.
+
+IN-GAME TESTS (from the recommendation)
+1) Marry, choose Breezehome, recruit in SFF, set an SFF home in Riverwood, dismiss -> SFF home wins, "Lives at" shows it.
+2) Pick Breezehome again while not following -> they walk from Riverwood to Breezehome.
+3) Recruit, pick Proudspire while following, set an SFF home, dismiss -> Proudspire wins.
+4) Toggle off, repeat 1 -> SFF home wins, leftover warning + Send to marriage home are back.
+5) Save right after dismissing in 1, load -> same result.
+6) Log: "SFF home detected / decision" lines (confirms the GetCurrentPackage hypothesis).
+Add for finding 1: a spouse who was already following before 2.1.0 with an SFF home -> after dismissal the SFF home
+should win (currently SMM wins).

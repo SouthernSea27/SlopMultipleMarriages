@@ -1,0 +1,53 @@
+Slop Multiple Marriages 2.0.5 - code review
+Compared against 2.0.4 (release source zips). Review only: no code was changed.
+Date: 2026-12-19
+
+BUILD / PACKAGE  (confirmed)
+- build.status ok. Warnings come only from the vendored SKSEMenuFramework.h (C4099, C5054), not from mod code.
+- SlopMultipleMarriages-2.0.5.zip (861 entries: ESP, Seq, SKSE DLL+INI, 815 voice files) plus separate
+  SlopMultipleMarriages-2.0.5-source.zip and PDB in C:\dev\_build\SlopMultipleMarriages\release. Nothing overwritten.
+- Changed files: Courtship.cpp/.h, Events.cpp, Spouses.cpp, version.txt. ESP, DialogueMap.inl and voice_map.tsv are
+  identical to 2.0.4, so no FormID shift from 2.0.4 to 2.0.5.
+
+STATUS OF THE 2.0.4 FINDINGS
+1. Stale dialogue line re-running Engage .......................... FIXED
+   - lastTopicInfo is only checked when the dialogue closes, and only if it differs from the snapshot taken when it opened.
+   - Engage returns early for the same fiance at stage >= kEngaged (extra safety net).
+2. Save during reception leaves SMMWed running ...................... FIXED
+   - OnGameLoaded: stage kNone + SMMWed running -> scene stop, stage 200, clear every ref alias, drop guest/fiance
+     faction, release guests, stop the quest 1 s later. Spouse home was already applied by ReapplyAll; newlywed faction
+     stays, so the home can still be chosen.
+3. Closing speech cut ~2 s after "I do" ............................. FIXED in code (OnDialogueClosed removed).
+   Only the 12 s timer stops the scene now. Whether 12 s is long enough for every officiant's closing lines still needs a check in game.
+4. Seat limit couldn't clear aliases after load ...................... FIXED (falls back to finding the alias by reference).
+5. ResetVanillaMarriage loses a paid donation ......................... PARTLY: now shows a message, gold still not
+   refunded. The message doesn't say the gold is gone. It's a design choice; say so in the text, or refund.
+7. Havok raycast without world lock ................................. FIXED (BSReadLockGuard on worldLock).
+   MoveTo + SetPosition for unloaded actors ............................ CHANGED: position is applied 150 ms later.
+   Hypothesis: 150 ms may be too short when the actor comes from another cell and 3D isn't loaded yet; then
+   they stand at MoveTo's default spot (next to the player) - harmless, just not snapped.
+8. Reception never ending when venue markers vanish .................. FIXED in Update (ends after 15 s).
+
+NEW IN 2.0.5
+LOW  a) Copy-paste dead code in ApplySeatLimit(): the reception-timer block (receptionTime_, Scene Stop,
+        EndReception) was pasted into its "!ResolveVenue" branch. ApplySeatLimit only runs from Arrange and
+        BeginGathering, never during the reception, so it never runs. Harmless, but it should be removed, so that a
+        later call during the reception can't advance the timer twice.
+LOW  b) Close-time check: if this conversation ends on the exact same line, said by the same NPC, as the
+        previous conversation ended on, the close check now skips it. Normally the 50 ms poll catches the line while
+        the menu is open, so this only matters for a "Goodbye" line skipped instantly, twice in a row, with the same
+        NPC. Very unlikely; noted only for completeness.
+LOW  c) OnGameLoaded cleanup also runs over the Player alias (sets guest/fiance faction -1 on the player, Clear on the
+        player alias). Harmless.
+
+STILL OPEN FROM 2.0.4 (unchanged)
+- INFO FormIDs shifted in 2.0.4 vs 2.0.3: "said once" history in existing saves may sit on different lines (low).
+- Housekeeping: old 0.2.0/0.2.1 archives and a 37 MB PDB still in the OneDrive project folder.
+
+VERDICT
+All high and medium findings are fixed in code. Nothing new that blocks release. Remaining checks are in game:
+1) Accept proposal -> arrange via planner -> talk to someone after 10 s: stage stays "arranged".
+2) Say "I do", save during the reception, reload: guests/officiant leave, SMMWed not running
+   (log: "SMMWed still running with stage=kNone on load").
+3) Officiant's closing lines finish within the 12 s window.
+4) Summon a spouse from another cell: they appear in front of you, not inside geometry.

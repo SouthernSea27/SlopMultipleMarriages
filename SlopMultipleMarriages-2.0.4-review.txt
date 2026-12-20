@@ -1,0 +1,81 @@
+Slop Multiple Marriages 2.0.4 - code review
+Compared against 2.0.3 (release source zips). Review only: no code was changed.
+Date: 2026-12-19
+
+BUILD / PACKAGE  (confirmed)
+- build.status ok. DLL built with VS 2022 Build Tools + CommonLibSSE-NG; build dir C:\dev\_build\SlopMultipleMarriages.
+- Release: SlopMultipleMarriages-2.0.4.zip (ESP, Seq, SKSE\Plugins DLL+INI, 815 voice .fuz) plus a separate
+  SlopMultipleMarriages-2.0.4-source.zip and PDB. Version numbers in the names, nothing overwritten, one complete archive.
+- ESP: the project's dump_esp.py passes (319 records, 0 size mismatches). ESL FormIDs 0x800-0xAE4 (inside the
+  0x800-0xFFF range for HEDR 1.70). Quest SMMWed now has "allow repeated stages", so PutOff -> SetStage 10 is valid.
+- Voice copy: 213 lines, 0 without vanilla voice files.
+
+HIGH
+1. Stale dialogue line can re-run Engage and wipe an arranged wedding (new in 2.0.4)  [code path confirmed; engine
+   behaviour of lastTopicInfo is a hypothesis to confirm in the log]
+   Events.cpp PollDialogue: while a dialogue is open and the current line isn't a mod line (e.g. a vanilla greeting),
+   it also checks MenuTopicManager::lastSpeaker/lastTopicInfo. When the dialogue opens, those most likely still hold
+   the last line of the PREVIOUS conversation. Claim() only blocks a repeat for 10 s, so after that the old line runs again.
+   Scenario: say yes to a proposal (SMMCourtYes is the last line), arrange the wedding with the planner button,
+   then talk to anyone more than 10 s later -> Courtship::Engage(fiance) runs again. Engage's guard lets the same fiance
+   through, so stage goes back to kEngaged and guests_/guestSlots_ are cleared WITHOUT clearing the guest aliases or
+   the guest faction. The quest stays at stage 10 with the old guests still assigned.
+   Other lines that would also fire again: FIN_Cooking (a free meal once the cooldown is over), the home-choice lines (repeat notifications).
+   How to confirm: SlopMultipleMarriages.log shows "Line RM_CourtYes ..." a second time when a new dialogue opens.
+   Recommendation: only look at lastTopicInfo on close (a_closing), or note lastTopicInfo when the dialogue opens and
+   act only if it changes during this dialogue. Also make Engage return early when fiance_ == the actor and stage_ >= kEngaged.
+
+2. Saving during the reception leaves the wedding quest running for good  [confirmed by code trace]
+   Save() writes kReception as kNone and doesn't store receptionSpouse_, but guests_ are saved. After a load: stage
+   kNone, fiance_ 0, SMMWed still running at stage 100 with Lover/Officiant/guest aliases filled and the guest packages
+   active (they run until the quest reaches stage 200). Nothing in OnGameLoaded stops it: the kReception branch there never runs
+   (Load also limits the stage to 0..4), and the "quest not running" rebuild only applies when stage != kNone.
+   Results: guests and the officiant stay at the venue, guests keep the guest faction, and the new spouse keeps the Lover
+   alias package over their home. The next Engage -> StartWeddingQuest sees the quest still running and skips Reset.
+   Same result if a save is loaded before EndReception's delayed StopWeddingQuest fires (1 s) or the walk-out path's (7 s),
+   because Later() now drops callbacks after a load.
+   Recommendation: in OnGameLoaded, if stage_ == kNone and SMMWed is running, set stage 200, release the saved guests,
+   clear the aliases and stop the quest (or save the reception and restore it).
+
+MEDIUM
+3. Closing speech probably cut off after "I do"  [code path confirmed; how long the speech lasts is unverified]
+   FinishCeremony(true) -> kReception. Closing the vows dialogue then calls OnDialogueClosed -> Scene "Stop" 2 s later.
+   That always happens before the 12 s timer in Update(), so the reception timer never does anything, and the officiant
+   most likely stops ~2 s after the dialogue closes. Check in game: does Maramal finish his lines after "I do"?
+   Recommendation: keep one way to end it: let the scene finish itself, or use the timer only.
+
+4. Seat limit can't clear aliases after a load  [confirmed]
+   guestSlots_ isn't saved. After loading an arranged wedding, BeginGathering -> ApplySeatLimit drops extra guests from
+   guests_ and the faction, but `i < guestSlots_.size()` is false, so their aliases stay filled: they keep walking to and
+   sitting at the venue, but no longer count as guests (they still take seats).
+   Recommendation: save guestSlots_ (Courtship record v4), or find the alias by its reference the way 2.0.3 did.
+
+LOW
+5. ResetVanillaMarriage sets permission_ = false: a donation already paid is lost with no refund or message. Maybe on purpose; worth a notice.
+6. INFO FormIDs moved in 2.0.4 (fallback INFOs are added after each topic's infos, so later IDs shift; voice_map shows renumbering).
+   In an existing save, "said once"/dialogue history moves to different lines. Harmless in most cases; no action needed
+   unless a line is skipped as "already said".
+7. SnapToGround calls bhkWorld::PickObject without taking world->worldLock (hypothesis: rare race with Havok on the main
+   thread; most plugins take the read lock). MoveActorNearPlayer calls SetPosition right after MoveTo(player); for an actor
+   in an unloaded cell the snapped position may be overridden by the queued move (unverified).
+8. Update(): during the reception, if the venue markers can't be resolved, Update returns early and the reception only ends with the button.
+
+LOOKS FINE / IMPROVED
+- Later() now drops callbacks across loads (load generation + in-game flag); EvaluateSoon uses it.
+- ApplyHome keeps the target home's packages out of ClearHome (no async remove-after-add).
+- Spouses are no longer removed when their reference fails to resolve, only when they die.
+- Status() returns a cached copy (UI thread no longer reads game state).
+- Guests: seated packages + calm standing sandbox, with gen_esp asserting the patch applied; dangling-OR check added.
+- Jarl/steward detection now binds FavorJarlsMakeFriendsScript (the QF_ fragment script never had those properties) -
+  check the log for jarls/stewards being found.
+- UI: Summon / Go to per spouse, Summon Maramal, reception panel; all actions go through the task queue.
+
+HOUSEKEEPING
+- The OneDrive project folder still holds old 0.2.0/0.2.1 archives and a 37 MB SlopMultipleMarriages.pdb from before the
+  build moved to C:\dev\_build. Current build.bat writes nothing large there.
+
+IN-GAME TEST PRIORITIES
+1) Accept a proposal, arrange via planner, talk to someone after 10 s -> stage must stay "arranged".
+2) Say "I do", save during the reception, reload -> guests/officiant should go home, SMMWed should not be running.
+3) Listen whether the officiant's closing lines finish after "I do".
+4) Arranged wedding + seat limit + save/reload before the wedding day -> extra guests must not show up.

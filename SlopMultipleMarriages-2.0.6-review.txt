@@ -1,0 +1,35 @@
+Slop Multiple Marriages 2.0.6 - code review
+Compared against 2.0.5 (release source zips). Review only: no code was changed.
+Date: 2026-12-19
+
+BUILD / PACKAGE  (confirmed)
+- build.status ok; no warnings from mod code (only the vendored SKSEMenuFramework.h, as before).
+- SlopMultipleMarriages-2.0.6.zip (861 entries: ESP, Seq, SKSE DLL+INI, 815 voice files) plus separate
+  -2.0.6-source.zip and PDB in C:\dev\_build\SlopMultipleMarriages\release. Nothing overwritten.
+- Changed files: Courtship.cpp, Spouses.cpp, version.txt. ESP, dialogue map and voice map unchanged.
+
+STATUS OF THE 2.0.5 FINDINGS
+a) Dead reception-timer code in ApplySeatLimit ..................... FIXED (removed; the Update() version stays).
+b) Close-time check skips an identical repeated goodbye line ......... unchanged (very unlikely, fine to leave).
+c) Load cleanup touching the Player alias ............................ FIXED (player skipped). The alias Clear still
+   runs for the Player alias; harmless.
+5) Lost donation on vanilla reset .................................... message now says "donation not refunded". OK.
+7) Summon from another cell (150 ms too short) ........................ FIXED: FinishDeferredMove retries every 150 ms
+   until the actor's 3D is loaded, up to 4 tries (~600 ms), then places them anyway. Goes through Later(), so it
+   is dropped safely if a save is loaded in between. Hypothesis: on a slow cell load (>600 ms) the final
+   SetPosition happens before 3D exists; worst case they stand where MoveTo put them. Harmless.
+
+NEW IN 2.0.6
+- Nothing new found. The changes are small and do only what the findings asked for.
+
+STILL OPEN (low, unchanged)
+- INFO FormIDs shifted in 2.0.4 vs 2.0.3: "said once" history in older saves may sit on different lines.
+- Housekeeping: old 0.2.0/0.2.1 archives and a 37 MB PDB in the OneDrive project folder.
+
+VERDICT
+Code review is clean: no open high, medium or new findings. What's left can only be checked in game:
+1) Accept proposal -> arrange via planner -> talk to someone after 10 s: stage stays "arranged".
+2) Say "I do", save during the reception, reload: guests/officiant leave, SMMWed not running
+   (log: "SMMWed still running with stage=kNone on load").
+3) Officiant's closing lines finish within the 12 s window.
+4) Summon a spouse from another cell: they appear in front of you.

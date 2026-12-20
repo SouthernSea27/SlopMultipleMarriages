@@ -1,0 +1,26 @@
+#pragma once
+
+// Wedding guests: who is invited (vanilla-style plus the optional expanded groups), seating and clean-up.
+namespace MM::Guests
+{
+	struct Guest
+	{
+		RE::FormID  ref{ 0 };
+		std::string name;
+		std::string why;        // shown in the window
+		bool        loverSide{ false };
+	};
+
+	struct SeatSpot
+	{
+		RE::FormID furniture{ 0 };
+		RE::NiPoint3 pos{};
+		float      heading{ 0.0f };
+	};
+
+	// game thread (the temple must be loaded)
+	std::vector<Guest>    Pick(RE::Actor* a_lover);
+	std::vector<SeatSpot> FindSeats();                                     // free sitting spots in the temple
+	// Sitting spots within a_radius of a_center; nullopt when the venue's cell isn't loaded (seats unknown).
+	std::optional<std::size_t> CountSeatsNear(RE::TESObjectREFR* a_center, float a_radius);
+}

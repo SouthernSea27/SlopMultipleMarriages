@@ -1,0 +1,36 @@
+# Build outputs & binaries
+_build/
+build/
+out/
+bin/
+obj/
+x64/
+Release/
+Debug/
+RelWithDebInfo/
+dist/
+
+# Compiled / packaged / extracted game assets
+*.pdb
+*.dll
+*.exe
+*.lib
+*.zip
+*.7z
+*.fuz
+*.esp
+*.seq
+*.bsa
+*.vcpkg*
+vcpkg_installed/
+
+# IDE & caches
+.vs/
+.vscode/
+__pycache__/
+*.pyc
+*.log
+*.status
+*.tmp
+*.bak
+*.ini

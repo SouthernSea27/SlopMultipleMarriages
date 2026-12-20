@@ -1,0 +1,39 @@
+Slop Multiple Marriages 2.1.1 - verification
+Compared against 2.1.0 (release source zips). Review only: no code was changed.
+Date: 2026-12-19
+
+BUILD / PACKAGE  (confirmed)
+- build.status ok; no warnings from mod code. 815 voice files, 0 lines without voice.
+- SlopMultipleMarriages-2.1.1.zip (861 entries) + separate 2.1.1-source.zip + PDB in C:\dev\_build\...\release.
+  Nothing overwritten.
+- Changed: Spouses.cpp, Spouses.h, version.txt only. Nothing else touched.
+
+STATUS OF THE 2.1.0 FINDINGS
+1. MEDIUM "unknown" marriage home treated as newer ......................... FIXED
+   ResolveSffHomeDecision: SFF wins if homeChosenAt < 0 || homeChosenAt < sffRecruitedAt.
+   Covers the upgrade case (both -1) and the load-time check for someone married after an SFF dismissal.
+   A spouse with an explicit SMM choice already had SFF's leftover removed when choosing (toggle on), so they
+   don't reach the load-time check. Confirmed by code trace.
+2. LOW retry right after the 3D loads ..................................... FIXED
+   When the 10 x 1 s loop ends while the actor's 3D isn't loaded, sffLoadedRetries = 3. TickSpouse then tries on up to
+   3 ticks after they load before clearing pending (about 2-3 s). Log line now shows retriesLeft.
+   sffLoadedRetries is reset on every path that resets pending (choices, join, dismiss, toggle off, decision).
+   Whether 3 ticks is always enough for the AI to re-evaluate is still a hypothesis; the log will tell.
+3. LOW false hit for spouses whose own AI uses SandboxCurrentLocation1024 ..... unchanged (label only; fine to leave).
+4. LOW misleading notification ............................................. FIXED (follows from 1; log text neutral).
+
+NEW IN 2.1.1
+- Nothing new found. sffLoadedRetries is runtime only (not saved), as it should be.
+
+VERDICT
+Clean. No open findings above low. Remaining checks are in game:
+1) Marry, choose Breezehome, recruit in SFF, set an SFF home in Riverwood, dismiss -> SFF home wins.
+2) Pick Breezehome again while not following -> they walk to Breezehome.
+3) Recruit, pick Proudspire while following, set an SFF home, dismiss -> Proudspire wins.
+4) Toggle off, repeat 1 -> SFF home wins, leftover warning + Send to marriage home back.
+5) Save right after dismissing in 1, load -> same result.
+6) Spouse already following before 2.1.x with an SFF home -> after dismissal SFF home wins.
+7) Log: "SFF home detected / decision" and "3D-loaded retry (retriesLeft=...)" lines.
+
+HOUSEKEEPING (unchanged)
+- SlopMultipleMarriages-2.0.6-source.zip was rewritten after its build (17.5 MB).

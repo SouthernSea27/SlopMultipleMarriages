@@ -1,0 +1,1038 @@
+#include "Courtship.h"
+#include "Config.h"
+#include "Forms.h"
+#include "Guests.h"
+#include "Native.h"
+#include "Papyrus.h"
+#include "Spouses.h"
+
+#include "DialogueMap.inl"
+
+namespace MM
+{
+	using namespace Util;
+	using DialogueMap::Topic;
+
+	namespace
+	{
+		constexpr std::int32_t kPricePerSpouse = 1000;
+		constexpr float kStartDistance = 2500.0f;     // player this close to the venue on the wedding day: guests gather
+		constexpr float kLeaveDistance = 6000.0f;     // player this far away: the wedding is put off
+		constexpr float kPlayerAtAltar = 1500.0f;
+		constexpr float kInPlace = 350.0f;            // fiancé / officiant at their marker
+		constexpr float kGuestArrived = 800.0f;       // guest near their side of the venue
+		constexpr float kSeatRadius = 1500.0f;
+		constexpr std::size_t kMaxGuests = 6 + Forms::Alias::GuestCount;
+
+		RE::Actor* Ref(RE::FormID a_id) { return a_id ? RE::TESForm::LookupByID<RE::Actor>(a_id) : nullptr; }
+
+		void SetGlobal(RE::TESGlobal* a_g, float a_v)
+		{
+			if (a_g) a_g->value = a_v;
+		}
+
+		// Distance when both are in the same interior cell or the same worldspace, else "far".
+		float Dist(RE::TESObjectREFR* a, RE::TESObjectREFR* b)
+		{
+			if (!a || !b) return 1e9f;
+			auto* ca = a->GetParentCell();
+			auto* cb = b->GetParentCell();
+			if (!ca || !cb) return 1e9f;
+			const bool sameSpace = ca == cb || (!ca->IsInteriorCell() && !cb->IsInteriorCell() && a->GetWorldspace() == b->GetWorldspace());
+			return sameSpace ? a->GetPosition().GetDistance(b->GetPosition()) : 1e9f;
+		}
+
+		RE::BGSRefAlias* AliasByID(RE::TESQuest* a_q, std::uint32_t a_id)
+		{
+			if (!a_q) return nullptr;
+			for (auto* base : a_q->aliases) {
+				if (base && base->aliasID == a_id && base->GetVMTypeID() == RE::BGSRefAlias::VMTYPEID) return static_cast<RE::BGSRefAlias*>(base);
+			}
+			return nullptr;
+		}
+
+		void Force(std::uint32_t a_alias, RE::TESObjectREFR* a_ref)
+		{
+			auto* q = Forms::Get().weddingQuest;
+			auto* alias = AliasByID(q, a_alias);
+			if (!alias || !a_ref) {
+				logger::warn("Wedding quest: alias {} not filled ({})", a_alias, alias ? "no reference" : "alias missing");
+				return;
+			}
+			Papyrus::CallAliasMethod(alias, "ReferenceAlias", "ForceRefTo", a_ref);
+		}
+
+		void ClearAlias(std::uint32_t a_alias)
+		{
+			if (auto* alias = AliasByID(Forms::Get().weddingQuest, a_alias)) Papyrus::CallAliasMethod(alias, "ReferenceAlias", "Clear");
+		}
+
+		void QuestStage(std::uint16_t a_stage)
+		{
+			if (auto* q = Forms::Get().weddingQuest) {
+				const bool ok = Papyrus::CallMethod(q, "Quest", "SetStage", static_cast<std::int32_t>(a_stage));
+				logger::info("Wedding quest: SetStage {} dispatched={}", a_stage, ok);
+			}
+		}
+
+		void Objective(std::int32_t a_index, bool a_completed)
+		{
+			auto* q = Forms::Get().weddingQuest;
+			if (!q) return;
+			if (a_completed) Papyrus::CallMethod(q, "Quest", "SetObjectiveCompleted", a_index, true);
+			else Papyrus::CallMethod(q, "Quest", "SetObjectiveDisplayed", a_index, true, false);
+		}
+
+		void StartWeddingQuest()
+		{
+			auto* q = Forms::Get().weddingQuest;
+			if (!q) return;
+			if (Running(q)) return;
+			q->Reset();
+			const bool dispatched = Papyrus::CallMethod(q, "Quest", "Start");
+			logger::info("Wedding quest: Start dispatched={}", dispatched);
+		}
+
+		void StopWeddingQuest()
+		{
+			auto* q = Forms::Get().weddingQuest;
+			if (!q || !Running(q)) return;
+			Papyrus::CallMethod(q, "Quest", "Stop");
+		}
+
+		void Scene(const char* a_fn)
+		{
+			if (auto* s = Forms::Get().weddingScene) {
+				const bool ok = Papyrus::CallMethod(s, "Scene", a_fn);
+				logger::info("Wedding scene: {} dispatched={}", a_fn, ok);
+			}
+		}
+
+		const DialogueMap::Entry* FindInfo(RE::FormID a_local)
+		{
+			for (auto& i : DialogueMap::kInfos) {
+				if (i.local == a_local) return &i;
+			}
+			return nullptr;
+		}
+
+		RE::FormID g_lastVanillaSpouse = 0;
+	}
+
+	Courtship& Courtship::Get()
+	{
+		static Courtship c;
+		return c;
+	}
+
+	RE::Actor* Courtship::Fiance() const
+	{
+		std::scoped_lock l(lock_);
+		auto* a = Ref(fiance_);
+		return a && !a->IsDead() ? a : nullptr;
+	}
+
+	RE::Actor* Courtship::Officiant() const
+	{
+		auto* a = officiant_ ? Ref(officiant_) : Forms::Maramal();
+		return a && !a->IsDead() ? a : Forms::Maramal();
+	}
+
+	std::vector<Venue> Courtship::AllVenues() const
+	{
+		using namespace Forms::Vanilla;
+		std::vector<Venue> out;
+		out.push_back({ "Temple of Mara (Riften)", { AltarRef, PriestMarker, LoverMarker, PlayerSideMarker, LoverSideMarker, PlayerAltarMarker } });
+		out.insert(out.end(), venues_.begin(), venues_.end());
+		return out;
+	}
+
+	bool Courtship::ResolveVenue(int a_index, std::array<RE::TESObjectREFR*, 6>& a_out) const
+	{
+		const auto all = AllVenues();
+		if (a_index < 0 || a_index >= static_cast<int>(all.size())) return false;
+		for (std::size_t i = 0; i < 6; ++i) {
+			a_out[i] = RE::TESForm::LookupByID<RE::TESObjectREFR>(all[static_cast<std::size_t>(a_index)].markers[i]);
+			if (!a_out[i]) return false;
+		}
+		return true;
+	}
+
+	CourtshipStatus Courtship::Status() const
+	{
+		std::scoped_lock l(lock_);
+		return cachedStatus_;
+	}
+
+	void Courtship::RefreshStatus()
+	{
+		CourtshipStatus st;
+		auto& f = Forms::Get();
+		if (auto* a = Fiance()) st.fiance = a->GetDisplayFullName();
+		if (auto* rs = Ref(receptionSpouse_)) st.receptionSpouse = rs->GetDisplayFullName();
+		st.stage = static_cast<int>(stage_);
+		st.ceremonyDay = ceremonyDay_;
+		const auto all = AllVenues();
+		for (auto& v : all) st.venues.push_back(v.name);
+		st.plannedVenue = std::clamp(plannedVenue_, 0, static_cast<int>(all.size()) - 1);
+		const int shown = stage_ >= Stage::kArranged ? venue_ : st.plannedVenue;
+		if (shown >= 0 && shown < static_cast<int>(all.size())) st.venue = all[static_cast<std::size_t>(shown)].name;
+		if (auto* o = Officiant()) st.officiant = o->GetDisplayFullName();
+		st.officiantIsCustom = officiant_ != 0;
+		st.maramalFound = Forms::Maramal() != nullptr;
+		st.papyrusUtil = Papyrus::HasPapyrusUtil();
+		auto* fin = FinSpouse(f.fin);
+		if (fin) st.finSpouse = fin->GetDisplayFullName();
+		const int rmStage = f.marriage && Running(f.marriage) ? f.marriage->GetCurrentStageID() : 0;
+		st.vanillaEngaged = !fin && rmStage >= 20 && rmStage < 100;
+		st.vanillaUsed = fin != nullptr || st.vanillaEngaged;
+		st.vanillaAvailable = f.marriage && Running(f.marriage);
+		st.spouseCount = static_cast<int>(Spouses::Get().Count());
+		st.price = kPricePerSpouse * std::max(st.spouseCount, 1);
+		st.permission = permission_;
+		st.canRemarry = f.canRemarry && f.canRemarry->value > 0.5f;
+		st.waited = waited_;
+		st.guestsArrived = arrived_;
+		st.guests = guestNames_;
+		cachedStatus_ = std::move(st);
+	}
+
+	// ------------------------------------------------------------------ load
+
+	void Courtship::OnDataLoaded() {}
+
+	void Courtship::OnGameLoaded()
+	{
+		std::scoped_lock l(lock_);
+		auto& f = Forms::Get();
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		if (player && f.venuePower && !player->HasSpell(f.venuePower)) {
+			player->AddSpell(f.venuePower);
+			logger::info("Gave the player the Mark Wedding Venue power");
+		}
+		// a ceremony in progress never survives a load: back to "arranged"
+		if (stage_ == Stage::kGathering || stage_ == Stage::kCeremony) {
+			stage_ = Stage::kArranged;
+			Scene("Stop");
+		} else if (stage_ == Stage::kReception) {
+			EndReception();
+		} else if (stage_ == Stage::kNone && f.weddingQuest && Running(f.weddingQuest)) {
+			// e.g. save made during reception (saved as kNone while SMMWed was still running)
+			logger::info("SMMWed still running with stage=kNone on load: cleaning up reception state");
+			Scene("Stop");
+			QuestStage(Forms::Stage::Done);
+			for (auto id : guests_) {
+				Native::EvaluateSoon(id);
+			}
+			for (auto* base : f.weddingQuest->aliases) {
+				if (!base || base->GetVMTypeID() != RE::BGSRefAlias::VMTYPEID) continue;
+				auto* refAlias = static_cast<RE::BGSRefAlias*>(base);
+				if (auto* actor = refAlias->GetActorReference()) {
+					if (actor->IsPlayerRef()) continue;
+					SetRank(actor, f.guestFaction, -1);
+					SetRank(actor, f.fianceFaction, -1);
+					Native::EvaluateSoon(actor->GetFormID());
+				}
+				Papyrus::CallAliasMethod(refAlias, "ReferenceAlias", "Clear");
+			}
+			ReleaseGuests();
+			officiant_ = 0;
+			Later(1000ms, []() { StopWeddingQuest(); });
+		}
+		waited_ = 0.0f;
+		arrived_ = 0;
+		teleported_ = false;
+		if (stage_ != Stage::kNone && Fiance() && f.weddingQuest && !Running(f.weddingQuest)) {
+			// engagement from an older version (or the quest was stopped): rebuild it
+			logger::info("Engagement found but the wedding quest isn't running: starting it again");
+			const auto keep = stage_;
+			stage_ = Stage::kNone;
+			Engage(Fiance());
+			if (keep >= Stage::kArranged) Later(2500ms, []() { Courtship::Get().Arrange(); });
+		}
+		SyncGlobals();
+	}
+
+	// ------------------------------------------------------------------ globals
+
+	void Courtship::SyncGlobals()
+	{
+		auto& f = Forms::Get();
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* fin = FinSpouse(f.fin);
+		const int rmStage = f.marriage && Running(f.marriage) ? f.marriage->GetCurrentStageID() : 0;
+		const bool vanillaEngaged = !fin && rmStage >= 20 && rmStage < 100;
+		const bool vanillaUsed = fin != nullptr || vanillaEngaged;
+		// If the vanilla courtship quest isn't running in this save (it won't start again), this mod's
+		// courtship takes over, including the first marriage (free, like vanilla).
+		const bool vanillaAvailable = f.marriage && Running(f.marriage);
+		const bool modPath = vanillaUsed || !vanillaAvailable;
+		const auto count = static_cast<int>(Spouses::Get().Count());
+		const bool busy = vanillaEngaged || fiance_ != 0;
+		const bool firstViaMod = modPath && count == 0;
+		SetGlobal(f.price, static_cast<float>(kPricePerSpouse * std::max(count, 1)));
+		SetGlobal(f.canRemarry, modPath && !busy && !permission_ && count >= 1 ? 1.0f : 0.0f);
+		SetGlobal(f.permission, (permission_ || firstViaMod) && !busy ? 1.0f : 0.0f);
+		static int lastMode = -1;
+		const int mode = vanillaAvailable ? 1 : 0;
+		if (mode != lastMode) {
+			lastMode = mode;
+			logger::info("{}", vanillaAvailable ? "Vanilla courtship quest running: the first marriage is vanilla"
+			                              : "Vanilla courtship quest NOT running in this save: this mod handles every marriage (the first one without a donation)");
+		}
+		SetGlobal(f.hasFiance, fiance_ ? 1.0f : 0.0f);
+		SetGlobal(f.scheduled, stage_ >= Stage::kArranged ? 1.0f : 0.0f);
+		SetGlobal(f.enabled, 1.0f);
+
+		using H = Forms::Home;
+		constexpr H houses[] = { H::kBreezehome, H::kHoneyside, H::kProudspire, H::kVlindrel, H::kHjerim };
+		for (std::size_t i = 0; i < f.ownHouse.size(); ++i) {
+			auto* h = f.GetHome(houses[i]);
+			SetGlobal(f.ownHouse[i], h && h->key && player && ItemCount(player, h->key) > 0 ? 1.0f : 0.0f);
+		}
+
+		const RE::FormID vs = fin ? fin->GetFormID() : 0;
+		if (vs != g_lastVanillaSpouse) {
+			if (auto* old = Ref(g_lastVanillaSpouse)) SetRank(old, f.vanillaSpouseFaction, -1);
+			g_lastVanillaSpouse = vs;
+		}
+		if (fin) SetRank(fin, f.vanillaSpouseFaction, 0);
+		RefreshStatus();
+	}
+
+	// ------------------------------------------------------------------ dialogue
+
+	void Courtship::OnInfo(RE::Actor* a_speaker, RE::FormID a_local)
+	{
+		const auto* info = FindInfo(a_local);
+		if (!info || !a_speaker) return;
+		auto& f = Forms::Get();
+		const auto key = DialogueMap::Name(info->topic);
+		logger::info("Line {} ({:03X}) by {}", key, a_local, RefLabel(a_speaker));
+
+		switch (info->topic) {
+		case Topic::RM_Hello:
+			if (a_speaker->GetFormID() != fiance_) SetRank(a_speaker, f.askedFaction, 0);
+			break;
+		case Topic::RM_CourtNo:
+			SetRank(a_speaker, f.askedFaction, 0);
+			break;
+		case Topic::RM_CourtYes:
+			Engage(a_speaker);
+			break;
+		case Topic::Remarry:
+			PayPermission();
+			break;
+		case Topic::RM_TempleArrange:
+			Arrange();
+			break;
+		case Topic::WED_VowsYes:
+			FinishCeremony(true);
+			break;
+		case Topic::WED_VowsNo:
+			FinishCeremony(false);
+			break;
+		default:
+			if (std::string_view(key).starts_with("FIN_")) Spouses::Get().OnSpouseTopic(a_speaker, key);
+			break;
+		}
+	}
+
+	void Courtship::PayPermission()
+	{
+		std::scoped_lock l(lock_);
+		auto& f = Forms::Get();
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		if (!player || !f.gold || permission_) return;
+		const int price = kPricePerSpouse * std::max(static_cast<int>(Spouses::Get().Count()), 1);
+		player->RemoveItem(f.gold, price, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+		Native::PlayFormSound(Native::kGoldDownSound);
+		permission_ = true;
+		SyncGlobals();
+		logger::info("Remarriage permission bought for {} gold", price);
+		Notify(fmt::format("You donated {} gold to the Temple of Mara. You may propose to someone new.", price));
+	}
+
+	void Courtship::Engage(RE::Actor* a_actor)
+	{
+		std::scoped_lock l(lock_);
+		auto& f = Forms::Get();
+		if (!a_actor) return;
+		if (fiance_ == a_actor->GetFormID() && stage_ >= Stage::kEngaged) return;
+		if (fiance_ && fiance_ != a_actor->GetFormID() && Fiance()) return;
+		fiance_ = a_actor->GetFormID();
+		stage_ = Stage::kEngaged;
+		permission_ = false;
+		guests_.clear();
+		guestSlots_.clear();
+		guestNames_.clear();
+		SetRank(a_actor, f.fianceFaction, 0);
+		SetRank(a_actor, f.askedFaction, -1);
+		SyncGlobals();
+		StartWeddingQuest();
+		const auto id = fiance_;
+		Later(1200ms, [id]() {
+			auto& c = Courtship::Get();
+			std::scoped_lock l(c.lock_);
+			if (c.fiance_ != id || c.stage_ != Stage::kEngaged) return;
+			auto* q = Forms::Get().weddingQuest;
+			logger::info("Wedding quest running={} after start", Running(q));
+			if (auto* a = Ref(id)) Force(Forms::Alias::Lover, a);
+			if (auto* o = c.Officiant()) Force(Forms::Alias::Officiant, o);
+			Objective(10, false);
+		});
+		Notify(fmt::format("You are engaged to {}. Arrange the wedding with Maramal in Riften, or in the wedding planner.", a_actor->GetDisplayFullName()));
+	}
+
+	// ------------------------------------------------------------------ planner
+
+	void Courtship::SetPlannedVenue(int a_index)
+	{
+		std::scoped_lock l(lock_);
+		plannedVenue_ = std::clamp(a_index, 0, static_cast<int>(venues_.size()));
+	}
+
+	void Courtship::SetOfficiantFromCrosshair()
+	{
+		std::scoped_lock l(lock_);
+		auto* a = CrosshairActor();
+		if (!a || a->IsDead() || a->IsChild() || a->GetFormID() == fiance_) {
+			Notify("Look at the NPC who should marry you, then press the button again.");
+			return;
+		}
+		officiant_ = a->GetFormID();
+		Notify(fmt::format("{} will lead the wedding.", a->GetDisplayFullName()));
+	}
+
+	void Courtship::SetOfficiantMaramal()
+	{
+		std::scoped_lock l(lock_);
+		officiant_ = 0;
+	}
+
+	void Courtship::SummonMaramal()
+	{
+		auto* m = Forms::Maramal();
+		if (!m || m->IsDead()) {
+			Notify("Maramal could not be found.");
+			return;
+		}
+		if (MoveActorNearPlayer(m)) {
+			Notify("Summoned Maramal.");
+		}
+	}
+
+	void Courtship::ForgetVenue(int a_index)
+	{
+		std::scoped_lock l(lock_);
+		const int i = a_index - 1;
+		if (i < 0 || i >= static_cast<int>(venues_.size())) return;
+		if (stage_ >= Stage::kArranged && venue_ == a_index) {
+			Notify("That venue is booked for your wedding.");
+			return;
+		}
+		for (auto id : venues_[static_cast<std::size_t>(i)].markers) {
+			if (auto* r = RE::TESForm::LookupByID<RE::TESObjectREFR>(id)) {
+				r->Disable();
+				r->SetDelete(true);
+			}
+		}
+		Notify(fmt::format("Venue removed: {}", venues_[static_cast<std::size_t>(i)].name));
+		venues_.erase(venues_.begin() + i);
+		if (plannedVenue_ >= a_index) plannedVenue_ = std::max(0, plannedVenue_ - 1);
+		if (stage_ >= Stage::kArranged && venue_ > a_index) --venue_;
+		RefreshStatus();
+	}
+
+	void Courtship::Arrange()
+	{
+		std::scoped_lock l(lock_);
+		auto& f = Forms::Get();
+		auto* lover = Fiance();
+		if (!lover || stage_ != Stage::kEngaged) return;
+		std::array<RE::TESObjectREFR*, 6> m{};
+		const int venue = std::clamp(plannedVenue_, 0, static_cast<int>(venues_.size()));
+		if (!ResolveVenue(venue, m)) {
+			Notify("The chosen venue can't be found. Pick another one in the wedding planner.");
+			return;
+		}
+		auto* officiant = Officiant();
+		if (!officiant) {
+			Notify("No one to lead the wedding: choose an officiant in the wedding planner.");
+			return;
+		}
+		if (!Running(f.weddingQuest)) {
+			StartWeddingQuest();
+			Later(1500ms, []() { Courtship::Get().Arrange(); });
+			return;
+		}
+		venue_ = venue;
+
+		// guests: vanilla-style list plus the optional groups, without the officiant
+		std::vector<Guests::Guest> list;
+		if (Config().guests) list = Guests::Pick(lover);
+		std::erase_if(list, [&](const Guests::Guest& g) { return g.ref == officiant->GetFormID() || g.ref == lover->GetFormID(); });
+		if (list.size() > kMaxGuests) list.resize(kMaxGuests);
+
+		Force(Forms::Alias::Officiant, officiant);
+		Force(Forms::Alias::Lover, lover);
+		Force(Forms::Alias::Center, m[0]);
+		Force(Forms::Alias::OfficiantMarker, m[1]);
+		Force(Forms::Alias::LoverMarker, m[2]);
+		Force(Forms::Alias::SideA, m[3]);
+		Force(Forms::Alias::SideB, m[4]);
+		Force(Forms::Alias::PlayerSpot, m[5]);
+
+		guests_.clear();
+		guestSlots_.clear();
+		guestNames_.clear();
+		std::size_t a = 0, b = 0, extra = 0;
+		for (auto& g : list) {
+			auto* actor = Ref(g.ref);
+			if (!actor) continue;
+			std::uint32_t slot;
+			if (!g.loverSide && a < 3) slot = Forms::Alias::WitnessA[a++];
+			else if (g.loverSide && b < 3) slot = Forms::Alias::WitnessB[b++];
+			else if (extra < Forms::Alias::GuestCount) slot = Forms::Alias::GuestFirst + static_cast<std::uint32_t>(extra++);
+			else break;
+			Force(slot, actor);
+			SetRank(actor, f.guestFaction, 0);
+			guests_.push_back(g.ref);
+			guestSlots_.push_back(slot);
+			guestNames_.emplace_back(g.name, g.why);
+		}
+		ceremonyDay_ = std::floor(GameDaysPassed()) + 1.0f;
+		stage_ = Stage::kArranged;
+		QuestStage(Forms::Stage::Arranged);
+		Objective(10, true);
+		Objective(20, false);
+		SyncGlobals();
+		ApplySeatLimit();
+		const auto all = AllVenues();
+		logger::info("Wedding arranged: venue '{}', officiant {}, {} guest(s), day {}", all[static_cast<std::size_t>(venue_)].name,
+			RefLabel(officiant), guests_.size(), ceremonyDay_);
+		Notify(fmt::format("The wedding with {} will be held at {} from tomorrow. {} guest{} are on their way.", lover->GetDisplayFullName(),
+			all[static_cast<std::size_t>(venue_)].name, guests_.size(), guests_.size() == 1 ? "" : "s"));
+	}
+
+	void Courtship::ApplySeatLimit()
+	{
+		if (!Config().guestLimitToSeats || guests_.empty()) return;
+		std::array<RE::TESObjectREFR*, 6> m{};
+		if (!ResolveVenue(venue_, m)) return;
+		const auto seats = Guests::CountSeatsNear(m[0], kSeatRadius);
+		if (!seats) {
+			logger::info("Seat limit: venue not loaded yet, checked again on the wedding day");
+			return;
+		}
+		if (*seats == 0) {
+			logger::info("Seat limit: venue has 0 chairs, keeping all {} guest(s) standing", guests_.size());
+			return;
+		}
+		std::size_t cap = *seats;
+		if (venue_ == 0) {
+			// FindSeats() excludes Dinya's and Briehl's reserved seats, so don't count them against regular seats.
+			for (auto id : guests_) {
+				if (id == Forms::Vanilla::DinyaRef || id == Forms::Vanilla::BriehlRef) ++cap;
+			}
+		}
+		if (guests_.size() <= cap) return;
+		auto& f = Forms::Get();
+		for (std::size_t i = cap; i < guests_.size(); ++i) {
+			const auto id = guests_[i];
+			if (i < guestSlots_.size()) {
+				ClearAlias(guestSlots_[i]);
+			} else if (f.weddingQuest) {
+				for (auto* base : f.weddingQuest->aliases) {
+					if (!base || base->GetVMTypeID() != RE::BGSRefAlias::VMTYPEID) continue;
+					auto* refAlias = static_cast<RE::BGSRefAlias*>(base);
+					if (auto* ref = refAlias->GetReference(); ref && ref->GetFormID() == id) {
+						Papyrus::CallAliasMethod(refAlias, "ReferenceAlias", "Clear");
+					}
+				}
+			}
+			if (auto* actor = Ref(id)) SetRank(actor, f.guestFaction, -1);
+			Native::EvaluateSoon(id);
+		}
+		const auto dropped = guests_.size() - cap;
+		guests_.resize(cap);
+		if (guestSlots_.size() > cap) guestSlots_.resize(cap);
+		guestNames_.resize(std::min(guestNames_.size(), cap));
+		logger::info("Seat limit: {} seat(s) (cap {}), {} guest(s) sent home", *seats, cap, dropped);
+	}
+
+	// ------------------------------------------------------------------ wedding day
+
+	void Courtship::BeginGathering()
+	{
+		stage_ = Stage::kGathering;
+		waited_ = 0.0f;
+		arrived_ = 0;
+		teleported_ = false;
+		QuestStage(Forms::Stage::Day);
+		ApplySeatLimit();
+		Notify(fmt::format("Your wedding day. The ceremony starts when the guests have arrived (at most {} seconds).", Config().guestWaitSeconds));
+	}
+
+	void Courtship::StartCeremony()
+	{
+		stage_ = Stage::kCeremony;
+		ceremonyTime_ = 0.0f;
+		QuestStage(Forms::Stage::Vows);   // the vows line needs stage 30 (set by a script fragment in vanilla)
+		Later(500ms, []() { Scene("Start"); });
+		logger::info("Ceremony starting: {} of {} guest(s) arrived after {:.0f} s", arrived_, guests_.size(), waited_);
+		Notify("The ceremony is about to begin. Join your betrothed at the altar.");
+	}
+
+	void Courtship::PutOff(const char* a_why)
+	{
+		Scene("Stop");
+		QuestStage(Forms::Stage::Arranged);
+		stage_ = Stage::kArranged;
+		waited_ = 0.0f;
+		teleported_ = false;
+		logger::info("Wedding put off: {}", a_why);
+		Notify("The wedding was put off. Come back to the venue to try again.");
+	}
+
+	void Courtship::ReleaseGuests()
+	{
+		auto& f = Forms::Get();
+		for (auto id : guests_) {
+			if (auto* a = Ref(id)) SetRank(a, f.guestFaction, -1);
+		}
+		guests_.clear();
+		guestSlots_.clear();
+		guestNames_.clear();
+	}
+
+	void Courtship::FinishCeremony(bool a_married)
+	{
+		std::scoped_lock l(lock_);
+		auto& f = Forms::Get();
+		auto* lover = Fiance();
+		if (!lover || stage_ < Stage::kArranged) return;
+		QuestStage(a_married ? Forms::Stage::Married : Forms::Stage::WalkedOut);
+		if (a_married) Objective(20, true);
+		SetRank(lover, f.fianceFaction, -1);
+		if (a_married) {
+			Spouses::Get().Marry(lover, true);
+			receptionSpouse_ = lover->GetFormID();
+			fiance_ = 0;
+			permission_ = false;
+			stage_ = Stage::kReception;
+			receptionTime_ = 0.0f;
+			closingSpeechDone_ = false;
+			SyncGlobals();
+			Notify("Congratulations! Talk to your spouse to choose your home, or speak with your guests.");
+			return;
+		}
+		SetRelationshipRank(lover, 0);
+		Notify(fmt::format("You walked out on your wedding with {}.", lover->GetDisplayFullName()));
+		ReleaseGuests();
+		fiance_ = 0;
+		stage_ = Stage::kNone;
+		permission_ = false;
+		officiant_ = 0;
+		SyncGlobals();
+		// Let the last line finish, then end the scene and the quest (never call CompleteQuest on a repeatable quest).
+		Later(6000ms, []() {
+			Scene("Stop");
+			QuestStage(Forms::Stage::Done);
+			Later(1000ms, []() { StopWeddingQuest(); });
+		});
+	}
+
+	void Courtship::OnReceptionSpouseMoved(RE::FormID a_spouse)
+	{
+		std::scoped_lock l(lock_);
+		if (stage_ != Stage::kReception || receptionSpouse_ != a_spouse) return;
+		ClearAlias(Forms::Alias::Lover);
+		receptionSpouse_ = 0;
+		Native::EvaluateSoon(a_spouse);
+		RefreshStatus();
+	}
+
+	void Courtship::EndReception()
+	{
+		RE::FormID sp = 0;
+		{
+			std::scoped_lock l(lock_);
+			if (stage_ != Stage::kReception) return;
+			Scene("Stop");
+			QuestStage(Forms::Stage::Done);
+			ReleaseGuests();
+			sp = receptionSpouse_;
+			receptionSpouse_ = 0;
+			officiant_ = 0;
+			stage_ = Stage::kNone;
+			receptionTime_ = 0.0f;
+			closingSpeechDone_ = false;
+			SyncGlobals();
+		}
+		Later(1000ms, []() { StopWeddingQuest(); });
+		if (sp) Spouses::Get().ApplyHomeFor(sp);
+		logger::info("Wedding reception ended");
+	}
+
+	void Courtship::ClearEngagement(bool a_notify)
+	{
+		std::scoped_lock l(lock_);
+		auto* a = Ref(fiance_);
+		if (stage_ >= Stage::kGathering) Scene("Stop");
+		if (a) SetRank(a, Forms::Get().fianceFaction, -1);
+		if (a_notify && a) Notify(fmt::format("Your engagement to {} is called off.", a->GetDisplayFullName()));
+		ReleaseGuests();
+		StopWeddingQuest();
+		fiance_ = 0;
+		stage_ = Stage::kNone;
+		SyncGlobals();
+	}
+
+	void Courtship::AddAmulet()
+	{
+		auto& f = Forms::Get();
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		if (!player || !f.amuletOfMara) return;
+		player->AddObjectToContainer(f.amuletOfMara, nullptr, 1, nullptr);
+		Notify("Amulet of Mara added to your inventory.");
+	}
+
+	void Courtship::Update()
+	{
+		std::scoped_lock l(lock_);
+		auto* player = RE::PlayerCharacter::GetSingleton();
+
+		if (fiance_) {
+			auto* a = Ref(fiance_);
+			if (!a || a->IsDead()) {
+				if (a) Notify(fmt::format("Your betrothed, {}, has died.", a->GetDisplayFullName()));
+				ClearEngagement(false);
+			}
+		}
+		SyncGlobals();
+		if (!player || stage_ < Stage::kArranged) return;
+
+		std::array<RE::TESObjectREFR*, 6> m{};
+		if (!ResolveVenue(venue_, m)) {
+			if (stage_ == Stage::kReception) {
+				receptionTime_ += 1.0f;
+				if (!closingSpeechDone_ && receptionTime_ >= 12.0f) {
+					closingSpeechDone_ = true;
+					Scene("Stop");
+				}
+				if (receptionTime_ >= 15.0f) {
+					logger::warn("Wedding reception: venue markers unresolved after {:.0f} s, ending reception", receptionTime_);
+					EndReception();
+				}
+			}
+			return;
+		}
+		const float playerDist = Dist(player, m[0]);
+
+		switch (stage_) {
+		case Stage::kArranged:
+			if (GameDaysPassed() >= ceremonyDay_ && playerDist < kStartDistance && !PlayerBusy()) BeginGathering();
+			break;
+		case Stage::kGathering:
+			{
+				if (playerDist > kLeaveDistance) {
+					PutOff("player left the venue");
+					break;
+				}
+				waited_ += 1.0f;
+				auto* lover = Fiance();
+				auto* officiant = Officiant();
+				int n = 0;
+				for (auto id : guests_) {
+					auto* g = Ref(id);
+					if (g && std::min(Dist(g, m[3]), Dist(g, m[4])) < kGuestArrived) ++n;
+				}
+				arrived_ = n;
+				const bool loverReady = Dist(lover, m[2]) < kInPlace;
+				const bool officiantReady = Dist(officiant, m[1]) < kInPlace;
+				const bool everyone = loverReady && officiantReady && n == static_cast<int>(guests_.size());
+				if (!everyone && waited_ < static_cast<float>(Config().guestWaitSeconds)) break;
+				if (!teleported_) {
+					teleported_ = true;
+					if (!loverReady && lover) {
+						logger::info("{} hasn't reached the venue after the wait: moved there", RefLabel(lover));
+						lover->MoveTo(m[2]);
+					}
+					if (!officiantReady && officiant) {
+						logger::info("{} hasn't reached the venue after the wait: moved there", RefLabel(officiant));
+						officiant->MoveTo(m[1]);
+					}
+				}
+				if (playerDist < kPlayerAtAltar && !PlayerBusy()) StartCeremony();
+			}
+			break;
+		case Stage::kCeremony:
+			ceremonyTime_ += 1.0f;
+			if (playerDist > kLeaveDistance) PutOff("player left during the ceremony");
+			break;
+		case Stage::kReception:
+			receptionTime_ += 1.0f;
+			if (!closingSpeechDone_ && receptionTime_ >= 12.0f) {
+				closingSpeechDone_ = true;
+				Scene("Stop");
+			}
+			if (playerDist > kLeaveDistance) {
+				EndReception();
+			}
+			break;
+		default:
+			break;
+		}
+	}
+
+	// ------------------------------------------------------------------ venue power
+
+	void Courtship::OnSpellCast(RE::FormID a_spell)
+	{
+		auto* p = Forms::Get().venuePower;
+		if (p && a_spell == p->GetFormID()) MarkVenue();
+	}
+
+	void Courtship::MarkVenue()
+	{
+		std::scoped_lock l(lock_);
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* marker = RE::TESForm::LookupByID<RE::TESBoundObject>(Forms::Vanilla::XMarkerHeading);
+		if (!player || !marker) return;
+		if (player->IsInCombat()) {
+			Notify("You can't mark a wedding venue during a fight.");
+			return;
+		}
+		if (auto* pl = RE::ProcessLists::GetSingleton()) {
+			for (auto& h : pl->highActorHandles) {
+				auto a = h.get();
+				if (!a || a->IsDead() || a.get() == player) continue;
+				if (a->IsHostileToActor(player) && Dist(a.get(), player) < 4000.0f) {
+					Notify("This place isn't safe for a wedding: there are hostiles nearby.");
+					return;
+				}
+			}
+		}
+		if (player->GetParentCell() == Forms::Get().templeCell) {
+			Notify("The Temple of Mara is always available as a venue.");
+			return;
+		}
+
+		std::string name;
+		if (auto* loc = player->GetCurrentLocation(); loc && loc->GetFullName() && *loc->GetFullName()) name = loc->GetFullName();
+		else if (auto* cell = player->GetParentCell(); cell && cell->GetFullName() && *cell->GetFullName()) name = cell->GetFullName();
+		else name = "Wedding venue";
+		{
+			int same = 0;
+			for (auto& v : venues_) {
+				if (v.name.starts_with(name)) ++same;
+			}
+			if (same) name += fmt::format(" ({})", same + 1);
+		}
+
+		// layout, facing where the player looks: the altar ahead, the couple before it, guests behind;
+		// snap every marker to ground/floor with wall-clearance raycasts so nobody clips on slopes or walls.
+		auto* cell = player->GetParentCell();
+		const float a = player->GetAngleZ();
+		const RE::NiPoint3 fwd{ std::sin(a), std::cos(a), 0.0f };
+		const RE::NiPoint3 right{ std::cos(a), -std::sin(a), 0.0f };
+		const RE::NiPoint3 base = player->GetPosition();
+		const RE::NiPoint3 center = SnapToGround(cell, base, base + fwd * 200.0f);
+		struct Spot { RE::NiPoint3 pos; float angle; bool fromBase; };
+		const Spot spots[6] = {
+			{ center, a, false },                                             // center (altar)
+			{ center + fwd * 60.0f, a + RE::NI_PI, false },                   // officiant, facing the couple
+			{ center - fwd * 70.0f + right * 55.0f, a, false },               // fiancé
+			{ center - fwd * 320.0f - right * 140.0f, a, false },             // guests, player's side
+			{ center - fwd * 320.0f + right * 140.0f, a, false },             // guests, fiancé's side
+			{ center - fwd * 70.0f - right * 55.0f, a, true },                // player
+		};
+		Venue v;
+		v.name = name;
+		std::vector<RE::NiPointer<RE::TESObjectREFR>> placed;
+		for (std::size_t i = 0; i < 6; ++i) {
+			auto ref = player->PlaceObjectAtMe(marker, true);
+			if (!ref) {
+				for (auto& p : placed) {
+					p->Disable();
+					p->SetDelete(true);
+				}
+				Notify("Couldn't mark the venue here.");
+				return;
+			}
+			const RE::NiPoint3 pos = (i == 0) ? center : SnapToGround(cell, spots[i].fromBase ? base : center, spots[i].pos);
+			ref->data.angle = RE::NiPoint3{ 0.0f, 0.0f, spots[i].angle };
+			ref->SetPosition(pos);
+			v.markers[i] = ref->GetFormID();
+			placed.push_back(std::move(ref));
+		}
+		venues_.push_back(v);
+		plannedVenue_ = static_cast<int>(venues_.size());
+		RefreshStatus();
+		logger::info("Venue marked: '{}' ({} venue(s))", v.name, venues_.size());
+		Notify(fmt::format("Wedding venue marked: {}. Choose it in the wedding planner.", v.name));
+	}
+
+	// ------------------------------------------------------------------ vanilla reset
+
+	void Courtship::ResetVanillaMarriage()
+	{
+		bool hadPermission = false;
+		{
+			std::scoped_lock l(lock_);
+			hadPermission = permission_;
+			permission_ = false;
+			SyncGlobals();
+		}
+		if (hadPermission) {
+			Notify("Your previous Temple of Mara wedding permission was reset (donation not refunded).");
+		}
+		auto& f = Forms::Get();
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* fin = FinSpouse(f.fin);
+		const std::string who = fin ? fin->GetDisplayFullName() : "";
+		if (fin) {
+			SetRank(fin, f.vanillaSpouseFaction, -1);
+			if (f.playerMarried) Papyrus::CallMethod(fin, "Actor", "RemoveFromFaction", f.playerMarried);
+		}
+		StopAndReset(f.fin);
+		StopAndReset(f.wedding);
+		StopAndReset(f.breakUp);
+		StopAndReset(f.marriage);
+		if (player && f.playerMarried) Papyrus::CallMethod(player, "Actor", "RemoveFromFaction", f.playerMarried);
+		Later(1000ms, []() { StartQuest(Forms::Get().marriage); });
+		Later(3000ms, [who]() {
+			auto* q = Forms::Get().marriage;
+			if (q && Running(q) && q->GetCurrentStageID() < 10) Papyrus::CallMethod(q, "Quest", "SetStage", 10);
+			logger::info("Vanilla marriage reset: courtship quest running={} stage={}", q && Running(q), q ? q->GetCurrentStageID() : 0);
+			if (q && !Running(q)) {
+				// diagnostics: a quest that can't fill a required alias refuses to start
+				auto* m = Forms::Maramal();
+				logger::info("  courtship quest did not start. Maramal: {} (dead={}, disabled={}, cell={})", m ? "found" : "MISSING",
+					m && m->IsDead(), m && m->IsDisabled(), m && m->GetParentCell() ? m->GetParentCell()->GetFormEditorID() : "?");
+				DumpQuest(q, "RelationshipMarriage after start attempt");
+			}
+			if (q && !Running(q)) {
+				Notify("The vanilla courtship quest won't start in this save. This mod handles your marriages instead (the first one is free).");
+				return;
+			}
+			Notify(who.empty() ? std::string("The vanilla marriage is reset: your next marriage is the normal vanilla one.")
+			                   : fmt::format("The vanilla marriage is reset. {} stays married to you through this mod; your next marriage is the normal vanilla one.", who));
+		});
+	}
+
+	// ------------------------------------------------------------------ serialization
+	// v1/v2 (1.x): fiance, scheduled, day, [guests];  v3 (2.0): see Save.
+
+	void Courtship::Save(SKSE::SerializationInterface* a_intfc) const
+	{
+		std::scoped_lock l(lock_);
+		a_intfc->WriteRecordData(fiance_);
+		const auto saveStage = stage_ == Stage::kReception ? Stage::kNone : stage_;
+		a_intfc->WriteRecordData(static_cast<std::int32_t>(saveStage));
+		a_intfc->WriteRecordData(ceremonyDay_);
+		a_intfc->WriteRecordData(static_cast<std::uint8_t>(permission_));
+		a_intfc->WriteRecordData(static_cast<std::int32_t>(plannedVenue_));
+		a_intfc->WriteRecordData(officiant_);
+		a_intfc->WriteRecordData(static_cast<std::int32_t>(venue_));
+		a_intfc->WriteRecordData(static_cast<std::uint32_t>(venues_.size()));
+		for (auto& v : venues_) {
+			WriteString(a_intfc, v.name);
+			for (auto id : v.markers) a_intfc->WriteRecordData(id);
+		}
+		a_intfc->WriteRecordData(static_cast<std::uint32_t>(guests_.size()));
+		for (std::size_t i = 0; i < guests_.size(); ++i) {
+			a_intfc->WriteRecordData(guests_[i]);
+			WriteString(a_intfc, i < guestNames_.size() ? guestNames_[i].first : std::string());
+			WriteString(a_intfc, i < guestNames_.size() ? guestNames_[i].second : std::string());
+		}
+	}
+
+	void Courtship::Load(SKSE::SerializationInterface* a_intfc, std::uint32_t a_version)
+	{
+		std::scoped_lock l(lock_);
+		Revert();
+		auto resolve = [&](RE::FormID a_old) -> RE::FormID {
+			RE::FormID id = 0;
+			return a_old && a_intfc->ResolveFormID(a_old, id) ? id : 0;
+		};
+		RE::FormID old = 0;
+		if (a_version == 1 || a_version == 2) {
+			std::uint8_t sched = 0;
+			a_intfc->ReadRecordData(old);
+			a_intfc->ReadRecordData(sched);
+			a_intfc->ReadRecordData(ceremonyDay_);
+			fiance_ = resolve(old);
+			stage_ = fiance_ ? Stage::kEngaged : Stage::kNone;   // 1.x weddings are arranged again with the planner
+			return;
+		}
+		if (a_version != 3) return;
+		std::int32_t st = 0, planned = 0, venue = 0;
+		std::uint8_t perm = 0;
+		a_intfc->ReadRecordData(old);
+		a_intfc->ReadRecordData(st);
+		a_intfc->ReadRecordData(ceremonyDay_);
+		a_intfc->ReadRecordData(perm);
+		a_intfc->ReadRecordData(planned);
+		RE::FormID off = 0;
+		a_intfc->ReadRecordData(off);
+		a_intfc->ReadRecordData(venue);
+		fiance_ = resolve(old);
+		stage_ = fiance_ ? static_cast<Stage>(std::clamp(st, 0, 4)) : Stage::kNone;
+		permission_ = perm != 0;
+		officiant_ = resolve(off);
+		std::uint32_t n = 0;
+		a_intfc->ReadRecordData(n);
+		for (std::uint32_t i = 0; i < n && i < 256; ++i) {
+			Venue v;
+			v.name = ReadString(a_intfc);
+			bool ok = true;
+			for (auto& id : v.markers) {
+				RE::FormID raw = 0;
+				a_intfc->ReadRecordData(raw);
+				id = resolve(raw);
+				ok = ok && id != 0;
+			}
+			if (ok) venues_.push_back(std::move(v));
+		}
+		plannedVenue_ = std::clamp(planned, 0, static_cast<int>(venues_.size()));
+		venue_ = std::clamp(venue, 0, static_cast<int>(venues_.size()));
+		a_intfc->ReadRecordData(n);
+		for (std::uint32_t i = 0; i < n && i < 4096; ++i) {
+			RE::FormID g = 0;
+			a_intfc->ReadRecordData(g);
+			auto name = ReadString(a_intfc);
+			auto why = ReadString(a_intfc);
+			if (const auto id = resolve(g)) {
+				guests_.push_back(id);
+				guestNames_.emplace_back(std::move(name), std::move(why));
+			}
+		}
+	}
+
+	void Courtship::Revert()
+	{
+		std::scoped_lock l(lock_);
+		fiance_ = 0;
+		receptionSpouse_ = 0;
+		stage_ = Stage::kNone;
+		ceremonyDay_ = 0.0f;
+		permission_ = false;
+		venues_.clear();
+		plannedVenue_ = 0;
+		officiant_ = 0;
+		venue_ = 0;
+		guests_.clear();
+		guestSlots_.clear();
+		guestNames_.clear();
+		waited_ = 0.0f;
+		arrived_ = 0;
+		ceremonyTime_ = 0.0f;
+		receptionTime_ = 0.0f;
+		teleported_ = false;
+		closingSpeechDone_ = false;
+		cachedStatus_ = {};
+		g_lastVanillaSpouse = 0;
+	}
+}

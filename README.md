@@ -1,0 +1,75 @@
+# Slop Multiple Marriages 2.1.1
+
+Marry as many NPCs as you like. The first marriage is the normal vanilla one. Every marriage after that goes through the mod's own quest, dialogue and ceremony, so no vanilla record is edited and load order doesn't matter.
+
+## Supported Game Versions
+- **Confirmed compatible:** **Skyrim Special Edition (SE 1.5.97)** and **Skyrim Anniversary Edition (AE 1.6.x, including 1.6.1170)** via `CommonLibSSE-NG` (`SKSE::VersionIndependence::AddressLibrary`, `StructCompatibility::Independent`).
+- **Not supported:** **Skyrim VR** (`ENABLE_SKYRIM_VR OFF`).
+
+## Requirements
+### Required
+- **Skyrim SE (1.5.97)** or **Skyrim AE (1.6.x)**
+- **SKSE64** (matching your Skyrim version)
+- **Address Library for SKSE Plugins** (matching your Skyrim version)
+- **PapyrusUtil SE/AE** (required for spouse homes)
+- **SKSE Menu Framework** (required for the in-game `F8` configuration window)
+
+### Optional / Supported
+- **Hearthfire** DLC (`HearthFires.esm` — adds three Hearthfire homes)
+- **Slop Follower Framework** (`SFF.esp` — allows spouses to follow you; includes *"Last chosen home wins"* compatibility)
+- **Fuz Ro D-oh - Silent Voice** (keeps silent subtitles readable for non-vanilla voice types)
+- **JaySerpa's Amulets of Mara** (optional compatibility for removing spouses' Amulets of Mara)
+
+## Install
+Install `SlopMultipleMarriages-<version>.zip` with MO2 and enable `SlopMultipleMarriages.esp` (ESL-flagged). The archive includes the copied voice files (`Sound/Voice/SlopMultipleMarriages.esp`). Settings are stored in `SKSE/Plugins/SlopMultipleMarriages.ini` inside the mod folder.
+
+## How the dialogue works (2.0)
+- The plugin has its own copies of the vanilla marriage lines: the text is stored in the plugin, and the vanilla voice files are copied from `Skyrim - Voices_en0.bsa` and renamed to the plugin's lines (`tools/copy_voices.py`, run by `build.bat`).
+- `tools/extract_vanilla.py` reads Skyrim.esm and the English string files and writes `tools/vanilla_marriage.json`. `tools/gen_esp.py` builds the plugin, `src/DialogueMap.inl` and `tools/voice_map.tsv`.
+- Voice file names: first 10 characters of the quest EditorID, first 15 of the topic EditorID, the INFO FormID within the ESL (`00000xxx`), and the response number.
+- Spouses with a voice type that has no vanilla marriage lines get the dialogue silent, with subtitles.
+
+## Flow
+| Step | What happens |
+|---|---|
+| First marriage | Vanilla, untouched. |
+| Permission | Ask Maramal: "I'd like to marry again. (N gold)". N is 1000 for each spouse you have (2nd marriage 1000, 3rd 2000, ...). It only shows with enough gold. He answers with his vanilla voiced "Blessings of Mara upon you!" and you may propose again. |
+| Courtship | Wear an Amulet of Mara. Candidates greet you with the vanilla lines (copied), and saying yes makes them your fiancé. |
+| Journal | "A Wedding": arrange the wedding, then attend it (marker on the venue). |
+| Arranging | Ask Maramal (vanilla "I'd like to have a wedding at the temple" line), or press **Arrange the wedding** in the planner (Courtship tab). Pick the venue and the officiant first. The wedding is held from the next day. Guests, your fiancé and the officiant walk to the venue. |
+| Venues | The Temple of Mara, or any spot you mark with the **Mark Wedding Venue** lesser power (given automatically). Stand where the couple should stand, facing where the altar should be. It refuses during combat or with hostiles nearby. |
+| Officiant | Maramal by default, or any NPC (look at them and press **Use NPC under crosshair**). The ceremony lines are voiced for voice types that have them; otherwise they show as silent subtitles. |
+| Wedding day | Come to the venue. The ceremony starts when every guest has arrived, or after the wait (Settings, default 120 s) with whoever made it. If your fiancé or the officiant still isn't there after the wait, they are moved to their marker. The ceremony is a copy of the vanilla scene; the officiant then asks for your vows. Leaving the venue puts the wedding off. |
+| Reception & after | After saying "I do", everyone stays at the venue for a reception so the officiant can finish their closing speech and you can choose your spouse's home or talk to guests. The reception ends when you leave the venue or click **End reception** in the Courtship tab. |
+| Guests | Vanilla-style friends of both of you plus the optional groups (other spouses, followers and housecarls, family, guild and faction members incl. Dawnguard/Volkihar and Solstheim, jarls and stewards where you're thane). Seated guests take nearby chairs; guests without seats calmly stand nearby instead of wandering non-stop. "Limit guests to the number of seats" counts the seats near the venue once it's loaded (venues with 0 chairs keep all guests standing). |
+| Summon & Teleport | **Summon Maramal** button on the Courtship tab. Each spouse in the Spouses tab has **Summon** and **Go to** (teleport) buttons right next to their name (and in the detail pane). |
+| Spouse lines | Moving house, home-cooked meals and store gold. Each spouse has their own meal cooldown and earnings. The vanilla spouse keeps the vanilla quest's lines. |
+| Reset the vanilla marriage | Resets the vanilla courtship, wedding and spouse quests so the next marriage is the vanilla one again. A vanilla spouse stays married through this mod. |
+| Start over | "Mark NPC under crosshair as spouse", "Release all spouses and engagements". |
+| Marry anyone | Hotkey or button: the NPC under the crosshair becomes a marriage candidate. |
+| JaySerpa's Amulets of Mara | Uses the same amulet. Spouses take theirs off (optional). |
+| Slop Follower Framework | While SFF manages a spouse, this mod leaves their protection flag alone. **Last chosen home wins** (Settings → Compatibility, on by default): for a spouse who is also an SFF follower, whichever home was chosen last is used. A custom home set in SFF replaces the marriage home when SFF dismisses them (if the marriage home is older than that recruitment). A marriage home chosen later replaces the SFF home: right away if they're not following, or when they're dismissed if they are. SFF itself isn't changed, so its window still shows its own home name. With the option off, SFF's custom home wins while they're dismissed and **Send to marriage home** clears SFF's leftover package. |
+
+## Hotkeys
+Every hotkey can be rebound in Settings with one key or two keys together (for example `Left Ctrl + F8`). Keys show by name everywhere, including the INI. Defaults: F8 opens the window, Marry anyone is unbound.
+
+## Building
+Run `build.bat` on the VM. The release zip, source zip and PDB go to `C:\dev\_build\SlopMultipleMarriages\release`, and existing archives are never overwritten. `tools/dump_esp.py` validates the plugin.
+
+## Status
+Built and checked for exports, untested in game. Read `SlopMultipleMarriages.log` when testing: it logs every mod line spoken (with the vanilla line it uses), the prompt fill count, and the vanilla quest state.
+
+## Credits
+- **SKSE64** (SKSE Team)
+- **Address Library for SKSE Plugins** (meh321)
+- **SKSE Menu Framework** (MIT)
+- **PapyrusUtil SE/AE** (exiledviper & contributors)
+- **Slop Follower Framework** (`SFF.esp`)
+- **Fuz Ro D-oh - Silent Voice** (shad0wshayd3)
+- **JaySerpa's Amulets of Mara** (JaySerpa)
+- **CommonLibSSE-NG** (`CharmedBaryon/CommonLibSSE-NG`, MIT / GPL-3.0-or-later)
+- **Mutagen (`Mutagen.Bethesda.FormKeys.SkyrimSE`)**, **spdlog**, **fmt**, **rapidcsv**
+
+## License & AI Disclosure
+- **License:** `GPL-3.0-or-later` (see `LICENSE`).
+- **AI Disclosure (AI Assisted):** Developed with AI coding assistance (Claude / LLM tooling) for C++ SKSE plugin code, Python ESP/voice tooling, and documentation. All game-facing dialogue and voice files are extracted/copied from vanilla Skyrim assets at build time and are excluded from this repository.
