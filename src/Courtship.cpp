@@ -242,6 +242,8 @@ namespace MM
 		waited_ = 0.0f;
 		arrived_ = 0;
 		teleported_ = false;
+		CleanupGroundMarkers();
+		venueRealSeats_ = 0;
 		if (stage_ != Stage::kNone && Fiance() && f.weddingQuest && !Running(f.weddingQuest)) {
 			// engagement from an older version (or the quest was stopped): rebuild it
 			logger::info("Engagement found but the wedding quest isn't running: starting it again");
@@ -469,10 +471,16 @@ namespace MM
 		venue_ = venue;
 
 		// guests: vanilla-style list plus the optional groups, without the officiant
+		const auto& cfg = Config();
 		std::vector<Guests::Guest> list;
-		if (Config().guests) list = Guests::Pick(lover);
+		if (cfg.guests || cfg.guestSpouses || cfg.guestFollowers || cfg.guestFamily || cfg.guestFactions || cfg.guestJarls) {
+			list = Guests::Pick(lover);
+		}
 		std::erase_if(list, [&](const Guests::Guest& g) { return g.ref == officiant->GetFormID() || g.ref == lover->GetFormID(); });
-		if (list.size() > kMaxGuests) list.resize(kMaxGuests);
+		const std::size_t maxCap = cfg.guestMaxCount > 0
+			? std::min<std::size_t>(static_cast<std::size_t>(cfg.guestMaxCount), kMaxGuests)
+			: kMaxGuests;
+		if (list.size() > maxCap) list.resize(maxCap);
 
 		Force(Forms::Alias::Officiant, officiant);
 		Force(Forms::Alias::Lover, lover);
@@ -517,7 +525,7 @@ namespace MM
 
 	void Courtship::ApplySeatLimit()
 	{
-		if (!Config().guestLimitToSeats || guests_.empty()) return;
+		if (Config().guestMaxCount > 0 || !Config().guestLimitToSeats || guests_.empty()) return;
 		std::array<RE::TESObjectREFR*, 6> m{};
 		if (!ResolveVenue(venue_, m)) return;
 		const auto seats = Guests::CountSeatsNear(m[0], kSeatRadius);
@@ -561,6 +569,128 @@ namespace MM
 		logger::info("Seat limit: {} seat(s) (cap {}), {} guest(s) sent home", *seats, cap, dropped);
 	}
 
+	void Courtship::CleanupGroundMarkers()
+	{
+		for (auto id : groundMarkers_) {
+			if (auto* r = RE::TESForm::LookupByID<RE::TESObjectREFR>(id)) {
+				r->Disable();
+				r->SetDelete(true);
+			}
+		}
+		groundMarkers_.clear();
+		groundMarkersPlaced_ = false;
+	}
+
+	void Courtship::PlaceGroundSitMarkers(const std::array<RE::TESObjectREFR*, 6>& a_m, std::size_t a_count)
+	{
+		if (a_count == 0) return;
+		auto* marker = Forms::Get().sitCrossLegged;
+		auto* cell = a_m[0] ? a_m[0]->GetParentCell() : nullptr;
+		if (!marker || !cell || !cell->IsAttached()) return;
+
+		const RE::NiPoint3 center = a_m[0]->GetPosition();
+		const RE::NiPoint3 sideA = a_m[3]->GetPosition();
+		const RE::NiPoint3 sideB = a_m[4]->GetPosition();
+		const RE::NiPoint3 mid = (sideA + sideB) * 0.5f;
+		RE::NiPoint3 back{ mid.x - center.x, mid.y - center.y, 0.0f };
+		const float backLen = std::hypot(back.x, back.y);
+		if (backLen > 10.0f) {
+			back.x /= backLen;
+			back.y /= backLen;
+		} else {
+			const float a = a_m[0]->GetAngleZ();
+			back = { -std::sin(a), -std::cos(a), 0.0f };
+		}
+		const RE::NiPoint3 right{ back.y, -back.x, 0.0f };
+
+		std::vector<RE::NiPoint3> seats;
+		for (auto& s : Guests::FindSeatsNear(a_m[0], kSeatRadius)) seats.push_back(s.pos);
+		const RE::NiPoint3 keepClear[4] = {
+			center,
+			a_m[1]->GetPosition(),
+			a_m[2]->GetPosition(),
+			a_m[5]->GetPosition()
+		};
+		std::vector<RE::NiPoint3> placed;
+		for (auto id : groundMarkers_) {
+			if (auto* r = RE::TESForm::LookupByID<RE::TESObjectREFR>(id)) placed.push_back(r->GetPosition());
+		}
+
+		auto dist2D = [](const RE::NiPoint3& p, const RE::NiPoint3& q) {
+			return std::hypot(p.x - q.x, p.y - q.y);
+		};
+
+		auto trySpot = [&](const RE::NiPoint3& origin, const RE::NiPoint3& desired) -> bool {
+			const RE::NiPoint3 pos = SnapToGround(cell, origin, desired);
+			if (dist2D(pos, origin) > 620.0f) return false;
+			for (auto& kc : keepClear) {
+				if (dist2D(pos, kc) < 130.0f) return false;
+			}
+			for (auto& sp : seats) {
+				if (dist2D(pos, sp) < 80.0f) return false;
+			}
+			for (auto& pp : placed) {
+				if (dist2D(pos, pp) < 85.0f) return false;
+			}
+			auto ref = a_m[0]->PlaceObjectAtMe(marker, false);
+			if (!ref) return false;
+			const float facing = std::atan2(center.x - pos.x, center.y - pos.y);
+			ref->data.angle = RE::NiPoint3{ 0.0f, 0.0f, facing };
+			ref->SetPosition(pos);
+			groundMarkers_.push_back(ref->GetFormID());
+			placed.push_back(pos);
+			return true;
+		};
+
+		// Staggered rows expanding outward and backward from SideA and SideB (alternating sides).
+		constexpr float kStep = 95.0f;
+		constexpr float kRowOffsets[] = { 0.0f, 1.0f, -1.0f, 2.0f, -2.0f, 3.0f, -3.0f };
+		constexpr float kColOffsets[] = { 0.0f, 1.0f, -1.0f, 2.0f, -2.0f, 3.0f, -3.0f };
+		for (float rOff : kRowOffsets) {
+			for (float cOff : kColOffsets) {
+				if (groundMarkers_.size() >= a_count) break;
+				const float stagger = (static_cast<int>(rOff) & 1) ? 0.5f * kStep : 0.0f;
+				const RE::NiPoint3 delta = back * (rOff * kStep) + right * (cOff * kStep + stagger);
+				trySpot(sideA, sideA + delta);
+				if (groundMarkers_.size() >= a_count) break;
+				trySpot(sideB, sideB + back * (rOff * kStep) - right * (cOff * kStep + stagger));
+			}
+			if (groundMarkers_.size() >= a_count) break;
+		}
+		groundMarkersPlaced_ = true;
+		logger::info("Placed {} ground-sit marker(s) for overflow wedding guests (requested {})", groundMarkers_.size(), a_count);
+	}
+
+	void Courtship::SpreadJammedGuests(const std::array<RE::TESObjectREFR*, 6>& a_m)
+	{
+		auto* cell = a_m[0] ? a_m[0]->GetParentCell() : nullptr;
+		if (!cell || !cell->IsAttached()) return;
+		std::vector<RE::Actor*> standing;
+		for (auto id : guests_) {
+			auto* g = Ref(id);
+			if (!g || !g->Is3DLoaded() || g->IsDead()) continue;
+			if (std::min(Dist(g, a_m[3]), Dist(g, a_m[4])) >= kGuestArrived) continue;
+			auto* st = g->AsActorState();
+			if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) continue;
+			standing.push_back(g);
+		}
+		for (std::size_t i = 0; i < standing.size(); ++i) {
+			for (std::size_t j = i + 1; j < standing.size(); ++j) {
+				const auto pi = standing[i]->GetPosition();
+				const auto pj = standing[j]->GetPosition();
+				const float dx = pj.x - pi.x;
+				const float dy = pj.y - pi.y;
+				const float d = std::hypot(dx, dy);
+				if (d >= 65.0f) continue;
+				const float angle = d > 1.0f ? std::atan2(dy, dx) : (static_cast<float>(j) * 1.1f);
+				const RE::NiPoint3 nudged{ pj.x + std::cos(angle) * 75.0f, pj.y + std::sin(angle) * 75.0f, pj.z };
+				const RE::NiPoint3 snapped = SnapToGround(cell, pj, nudged);
+				standing[j]->SetPosition(snapped, true);
+			}
+			standing[i]->EvaluatePackage(true, false);
+		}
+	}
+
 	// ------------------------------------------------------------------ wedding day
 
 	void Courtship::BeginGathering()
@@ -569,8 +699,27 @@ namespace MM
 		waited_ = 0.0f;
 		arrived_ = 0;
 		teleported_ = false;
+		CleanupGroundMarkers();
 		QuestStage(Forms::Stage::Day);
 		ApplySeatLimit();
+		std::array<RE::TESObjectREFR*, 6> m{};
+		venueRealSeats_ = 0;
+		if (ResolveVenue(venue_, m)) {
+			if (auto seats = Guests::CountSeatsNear(m[0], kSeatRadius)) {
+				venueRealSeats_ = *seats;
+				if (venue_ == 0) {
+					for (auto id : guests_) {
+						if (id == Forms::Vanilla::DinyaRef || id == Forms::Vanilla::BriehlRef) ++venueRealSeats_;
+					}
+				}
+			}
+			// If the venue has no real chairs at all, place ground-sit markers immediately.
+			// Otherwise wait a few seconds during gathering so real seats are filled first.
+			if (venueRealSeats_ == 0 && !guests_.empty()) {
+				PlaceGroundSitMarkers(m, guests_.size() + 2);
+				for (auto id : guests_) Native::EvaluateSoon(id);
+			}
+		}
 		Notify(fmt::format("Your wedding day. The ceremony starts when the guests have arrived (at most {} seconds).", Config().guestWaitSeconds));
 	}
 
@@ -587,6 +736,7 @@ namespace MM
 	void Courtship::PutOff(const char* a_why)
 	{
 		Scene("Stop");
+		CleanupGroundMarkers();
 		QuestStage(Forms::Stage::Arranged);
 		stage_ = Stage::kArranged;
 		waited_ = 0.0f;
@@ -617,6 +767,18 @@ namespace MM
 		SetRank(lover, f.fianceFaction, -1);
 		if (a_married) {
 			Spouses::Get().Marry(lover, true);
+			if (f.bondOfMatrimony) {
+				if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+					player->AddObjectToContainer(f.bondOfMatrimony, nullptr, 1, nullptr);
+				}
+				if (ItemCount(lover, f.bondOfMatrimony) == 0) {
+					lover->AddObjectToContainer(f.bondOfMatrimony, nullptr, 1, nullptr);
+				}
+				if (auto* em = RE::ActorEquipManager::GetSingleton()) {
+					em->EquipObject(lover, f.bondOfMatrimony);
+				}
+				logger::info("Gave Bonds of Matrimony to player and {}", lover->GetDisplayFullName());
+			}
 			receptionSpouse_ = lover->GetFormID();
 			fiance_ = 0;
 			permission_ = false;
@@ -624,12 +786,13 @@ namespace MM
 			receptionTime_ = 0.0f;
 			closingSpeechDone_ = false;
 			SyncGlobals();
-			Notify("Congratulations! Talk to your spouse to choose your home, or speak with your guests.");
+			Notify("Congratulations! You exchanged Bonds of Matrimony. Talk to your spouse to choose your home, or speak with your guests.");
 			return;
 		}
 		SetRelationshipRank(lover, 0);
 		Notify(fmt::format("You walked out on your wedding with {}.", lover->GetDisplayFullName()));
 		ReleaseGuests();
+		CleanupGroundMarkers();
 		fiance_ = 0;
 		stage_ = Stage::kNone;
 		permission_ = false;
@@ -662,6 +825,7 @@ namespace MM
 			Scene("Stop");
 			QuestStage(Forms::Stage::Done);
 			ReleaseGuests();
+			CleanupGroundMarkers();
 			sp = receptionSpouse_;
 			receptionSpouse_ = 0;
 			officiant_ = 0;
@@ -683,6 +847,7 @@ namespace MM
 		if (a) SetRank(a, Forms::Get().fianceFaction, -1);
 		if (a_notify && a) Notify(fmt::format("Your engagement to {} is called off.", a->GetDisplayFullName()));
 		ReleaseGuests();
+		CleanupGroundMarkers();
 		StopWeddingQuest();
 		fiance_ = 0;
 		stage_ = Stage::kNone;
@@ -741,6 +906,20 @@ namespace MM
 					break;
 				}
 				waited_ += 1.0f;
+				if (!groundMarkersPlaced_ && waited_ >= 5.0f && guests_.size() > venueRealSeats_) {
+					PlaceGroundSitMarkers(m, (guests_.size() - venueRealSeats_) + 2);
+					for (auto id : guests_) {
+						if (auto* g = Ref(id); g && g->Is3DLoaded()) {
+							auto* st = g->AsActorState();
+							if (!st || st->GetSitSleepState() == RE::SIT_SLEEP_STATE::kNormal) {
+								g->EvaluatePackage(true, false);
+							}
+						}
+					}
+				}
+				if (static_cast<int>(waited_) % 5 == 0) {
+					SpreadJammedGuests(m);
+				}
 				auto* lover = Fiance();
 				auto* officiant = Officiant();
 				int n = 0;
@@ -947,6 +1126,8 @@ namespace MM
 			WriteString(a_intfc, i < guestNames_.size() ? guestNames_[i].first : std::string());
 			WriteString(a_intfc, i < guestNames_.size() ? guestNames_[i].second : std::string());
 		}
+		a_intfc->WriteRecordData(static_cast<std::uint32_t>(groundMarkers_.size()));
+		for (auto id : groundMarkers_) a_intfc->WriteRecordData(id);
 	}
 
 	void Courtship::Load(SKSE::SerializationInterface* a_intfc, std::uint32_t a_version)
@@ -967,7 +1148,7 @@ namespace MM
 			stage_ = fiance_ ? Stage::kEngaged : Stage::kNone;   // 1.x weddings are arranged again with the planner
 			return;
 		}
-		if (a_version != 3) return;
+		if (a_version != 3 && a_version != 4) return;
 		std::int32_t st = 0, planned = 0, venue = 0;
 		std::uint8_t perm = 0;
 		a_intfc->ReadRecordData(old);
@@ -1009,6 +1190,14 @@ namespace MM
 				guestNames_.emplace_back(std::move(name), std::move(why));
 			}
 		}
+		if (a_version >= 4) {
+			a_intfc->ReadRecordData(n);
+			for (std::uint32_t i = 0; i < n && i < 256; ++i) {
+				RE::FormID raw = 0;
+				a_intfc->ReadRecordData(raw);
+				if (const auto id = resolve(raw)) groundMarkers_.push_back(id);
+			}
+		}
 	}
 
 	void Courtship::Revert()
@@ -1026,12 +1215,15 @@ namespace MM
 		guests_.clear();
 		guestSlots_.clear();
 		guestNames_.clear();
+		groundMarkers_.clear();
 		waited_ = 0.0f;
 		arrived_ = 0;
 		ceremonyTime_ = 0.0f;
 		receptionTime_ = 0.0f;
 		teleported_ = false;
 		closingSpeechDone_ = false;
+		groundMarkersPlaced_ = false;
+		venueRealSeats_ = 0;
 		cachedStatus_ = {};
 		g_lastVanillaSpouse = 0;
 	}

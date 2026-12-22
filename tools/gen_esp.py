@@ -417,10 +417,10 @@ def build_packages(vm, topic_ids):
         Record("PACK", ID["PACK_LoverTravel"], make_package(vm, "LoverTravel", "SMMLoverTravel", (ALIAS_LOC, A_LOVER_MARK, 0))),
         Record("PACK", ID["PACK_PlayerTravel"], make_package(vm, "PlayerTravel", "SMMPlayerTravel", (ALIAS_LOC, A_PLAYER_SPOT, 0))),
         Record("PACK", ID["PACK_ForceGreet"], make_package(vm, "ForceGreet", "SMMOfficiantForceGreet", None, quest=False, topic=vows)),
-        Record("PACK", ID["PACK_GuestA"], make_package(vm, "GuestSitA", "SMMGuestSitA", (ALIAS_LOC, A_SIDE_A, 450))),
-        Record("PACK", ID["PACK_GuestB"], make_package(vm, "GuestSitB", "SMMGuestSitB", (ALIAS_LOC, A_SIDE_B, 450))),
-        Record("PACK", ID["PACK_GuestStandA"], make_package(vm, "Sandbox", "SMMGuestStandA", (ALIAS_LOC, A_SIDE_A, 220), stage_conds=True, calm_sandbox=True)),
-        Record("PACK", ID["PACK_GuestStandB"], make_package(vm, "Sandbox", "SMMGuestStandB", (ALIAS_LOC, A_SIDE_B, 220), stage_conds=True, calm_sandbox=True)),
+        Record("PACK", ID["PACK_GuestA"], make_package(vm, "GuestSitA", "SMMGuestSitA", (ALIAS_LOC, A_SIDE_A, 700))),
+        Record("PACK", ID["PACK_GuestB"], make_package(vm, "GuestSitB", "SMMGuestSitB", (ALIAS_LOC, A_SIDE_B, 700))),
+        Record("PACK", ID["PACK_GuestStandA"], make_package(vm, "Sandbox", "SMMGuestStandA", (ALIAS_LOC, A_SIDE_A, 450), stage_conds=True, calm_sandbox=True)),
+        Record("PACK", ID["PACK_GuestStandB"], make_package(vm, "Sandbox", "SMMGuestStandB", (ALIAS_LOC, A_SIDE_B, 450), stage_conds=True, calm_sandbox=True)),
         # spouses' "stay where they are" home (unchanged from 1.x)
         Record("PACK", ID["PACK_StayHere"], [sub("EDID", zstr("SMM_SandboxHere"))] + pack_subs(subs_of(vm["packages"]["Sandbox"]))),
     ]

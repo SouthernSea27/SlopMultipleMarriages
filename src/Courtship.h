@@ -82,6 +82,9 @@ namespace MM
 		void MarkVenue();
 		void ApplySeatLimit();
 		void ReleaseGuests();
+		void PlaceGroundSitMarkers(const std::array<RE::TESObjectREFR*, 6>& a_m, std::size_t a_count);
+		void CleanupGroundMarkers();
+		void SpreadJammedGuests(const std::array<RE::TESObjectREFR*, 6>& a_m);
 		bool ResolveVenue(int a_index, std::array<RE::TESObjectREFR*, 6>& a_out) const;
 		[[nodiscard]] RE::Actor* Officiant() const;
 		[[nodiscard]] std::vector<Venue> AllVenues() const;   // temple first
@@ -99,6 +102,7 @@ namespace MM
 		std::vector<RE::FormID> guests_;
 		std::vector<std::uint32_t> guestSlots_;                // alias ID parallel to guests_
 		std::vector<std::pair<std::string, std::string>> guestNames_;
+		std::vector<RE::FormID> groundMarkers_;                // temporary SitCrossLeggedMarker refs for overflow guests
 
 		// runtime
 		float                   waited_{ 0.0f };
@@ -107,6 +111,8 @@ namespace MM
 		float                   receptionTime_{ 0.0f };
 		bool                    teleported_{ false };
 		bool                    closingSpeechDone_{ false };
+		bool                    groundMarkersPlaced_{ false };
+		std::size_t             venueRealSeats_{ 0 };
 		CourtshipStatus         cachedStatus_{};
 	};
 }

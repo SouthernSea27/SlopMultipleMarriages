@@ -21,6 +21,7 @@ namespace MM::Guests
 	// game thread (the temple must be loaded)
 	std::vector<Guest>    Pick(RE::Actor* a_lover);
 	std::vector<SeatSpot> FindSeats();                                     // free sitting spots in the temple
+	std::vector<SeatSpot> FindSeatsNear(RE::TESObjectREFR* a_center, float a_radius);
 	// Sitting spots within a_radius of a_center; nullopt when the venue's cell isn't loaded (seats unknown).
 	std::optional<std::size_t> CountSeatsNear(RE::TESObjectREFR* a_center, float a_radius);
 }

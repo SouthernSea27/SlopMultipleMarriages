@@ -33,7 +33,9 @@ namespace MM::Forms
 		r.playerMarried = LookupVanilla<RE::TESFaction>(PlayerMarriedFaction);
 		r.playerBedOwnership = LookupVanilla<RE::TESFaction>(PlayerBedOwnership);
 		r.amuletOfMara = LookupVanilla<RE::TESBoundObject>(AmuletOfMara);
+		r.bondOfMatrimony = LookupVanilla<RE::TESBoundObject>(BondOfMatrimony);
 		r.meal = LookupVanilla<RE::TESBoundObject>(FoodMarriageMeal);
+		r.sitCrossLegged = LookupVanilla<RE::TESBoundObject>(SitCrossLeggedMarker);
 		r.loversComfort = LookupVanilla<RE::SpellItem>(MarriageRested);
 		r.gold = LookupVanilla<RE::TESBoundObject>(Gold001);
 		r.vanillaSandbox = LookupVanilla<RE::TESPackage>(SandboxCurrentLocation1024);

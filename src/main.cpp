@@ -12,7 +12,7 @@ namespace
 	constexpr std::uint32_t kSpousesRecord = 'SPOU';
 	constexpr std::uint32_t kSpousesVersion = 3;
 	constexpr std::uint32_t kCourtshipRecord = 'CRTS';
-	constexpr std::uint32_t kCourtshipVersion = 3;
+	constexpr std::uint32_t kCourtshipVersion = 4;
 
 	std::atomic<bool> g_inGame{ false };
 

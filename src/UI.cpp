@@ -528,11 +528,18 @@ namespace MM::UI
 			ImGuiMCP::EndDisabled();
 			Check("Jarls and stewards where you are thane", &c.guestJarls, "The current jarl and steward of every hold where you are thane.");
 			ImGuiMCP::SetNextItemWidth(240.0f);
+			if (ImGuiMCP::SliderInt("Maximum guests (0 = no cap)", &c.guestMaxCount, 0, 46, "%d", 0)) SettingsChanged();
+			HelpMarker("Hard cap on total wedding guests (0 = disabled). When set above 0, this overwrites all other guest count limits, "
+				"including 'Limit guests to the number of seats'. Overflow guests without a chair will sit on the ground.");
+			ImGuiMCP::SetNextItemWidth(240.0f);
 			if (ImGuiMCP::SliderInt("Wait for guests (seconds)", &c.guestWaitSeconds, 10, 900, "%d", 0)) SettingsChanged();
 			HelpMarker("On the wedding day the ceremony starts when every guest has arrived at the venue, or after this wait with whoever made it.");
+			ImGuiMCP::BeginDisabled(c.guestMaxCount > 0);
 			Check("Limit guests to the number of seats", &c.guestLimitToSeats,
 				"Only as many guests as the venue has seats (counted once the venue is loaded). Guests are taken in this order: your friends, "
-				"your fiance's friends, spouses, followers and housecarls, family, factions, jarls. Off: everyone comes and those without a seat stand.");
+				"your fiance's friends, spouses, followers and housecarls, family, factions, jarls. Off: everyone comes and those without a seat sit on the ground.\n"
+				"(Overridden when Maximum guests is above 0.)");
+			ImGuiMCP::EndDisabled();
 
 			ImGuiMCP::SeparatorText("Homes");
 			Check("Only list houses I have a key for", &c.onlyOwnedHouses, "Hearthfire houses are always listed when Hearthfire is loaded.");

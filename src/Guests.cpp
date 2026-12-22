@@ -285,6 +285,7 @@ namespace MM::Guests
 		cell->ForEachReference([&](RE::TESObjectREFR* r) {
 			auto* base = r ? r->GetBaseObject() : nullptr;
 			if (!base || base->GetFormType() != RE::FormType::Furniture || r->IsDisabled()) return RE::BSContainer::ForEachResult::kContinue;
+			if (base->GetFormID() == V::SitCrossLeggedMarker) return RE::BSContainer::ForEachResult::kContinue;
 			if (r->GetFormID() == kDinyaSeat || r->GetFormID() == kBriehlSeat) return RE::BSContainer::ForEachResult::kContinue;
 			auto* root = r->Get3D();
 			auto* node = root ? root->GetExtraData<RE::BSFurnitureMarkerNode>("FRN") : nullptr;
@@ -299,25 +300,35 @@ namespace MM::Guests
 		return out;
 	}
 
-	std::optional<std::size_t> CountSeatsNear(RE::TESObjectREFR* a_center, float a_radius)
+	std::vector<SeatSpot> FindSeatsNear(RE::TESObjectREFR* a_center, float a_radius)
 	{
+		std::vector<SeatSpot> out;
 		auto* cell = a_center ? a_center->GetParentCell() : nullptr;
-		if (!cell || !cell->IsAttached()) return std::nullopt;
-		if (cell == Forms::Get().templeCell) return FindSeats().size();
+		if (!cell || !cell->IsAttached()) return out;
+		if (cell == Forms::Get().templeCell) return FindSeats();
 		const auto c = a_center->GetPosition();
-		std::size_t n = 0;
 		cell->ForEachReference([&](RE::TESObjectREFR* r) {
 			auto* base = r ? r->GetBaseObject() : nullptr;
 			if (!base || base->GetFormType() != RE::FormType::Furniture || r->IsDisabled()) return RE::BSContainer::ForEachResult::kContinue;
+			if (base->GetFormID() == V::SitCrossLeggedMarker) return RE::BSContainer::ForEachResult::kContinue;
 			if (r->GetPosition().GetDistance(c) > a_radius) return RE::BSContainer::ForEachResult::kContinue;
 			auto* root = r->Get3D();
 			auto* node = root ? root->GetExtraData<RE::BSFurnitureMarkerNode>("FRN") : nullptr;
 			if (!node) return RE::BSContainer::ForEachResult::kContinue;
 			for (auto& m : node->markers) {
-				if (m.animationType.any(RE::BSFurnitureMarker::AnimationType::kSit)) ++n;
+				if (!m.animationType.any(RE::BSFurnitureMarker::AnimationType::kSit)) continue;
+				out.push_back({ r->GetFormID(), MarkerWorld(r, m), r->GetAngleZ() + m.heading });
 			}
 			return RE::BSContainer::ForEachResult::kContinue;
 		});
+		return out;
+	}
+
+	std::optional<std::size_t> CountSeatsNear(RE::TESObjectREFR* a_center, float a_radius)
+	{
+		auto* cell = a_center ? a_center->GetParentCell() : nullptr;
+		if (!cell || !cell->IsAttached()) return std::nullopt;
+		const auto n = FindSeatsNear(a_center, a_radius).size();
 		logger::info("Seats near the venue: {}", n);
 		return n;
 	}

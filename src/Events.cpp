@@ -31,8 +31,9 @@ namespace MM::Events
 		}
 
 		// Game thread only: inspect MenuTopicManager for this mod's dialogue lines.
-		// On DialogueMenu close, also check lastSpeaker/lastTopicInfo so skipped "Goodbye"
-		// lines (SMMCourtYes/No, SMMVowsYes/No, SMMSpWed*) are never dropped between ticks.
+		// Check both currentTopicInfo and lastTopicInfo on every poll (and on close) so
+		// skipped lines (including non-Goodbye lines like FIN_Cooking/FIN_Store and Goodbye
+		// lines like SMMCourtYes/No, SMMVowsYes/No, SMMSpWed*) are never dropped between ticks.
 		void PollDialogue(bool a_closing = false)
 		{
 			auto* mtm = RE::MenuTopicManager::GetSingleton();
@@ -53,20 +54,21 @@ namespace MM::Events
 			};
 			auto curSp = mtm->speaker.get();
 			check(curSp.get(), mtm->currentTopicInfo);
-			if (a_closing) {
-				auto lastSp = mtm->lastSpeaker.get();
-				const RE::FormID lastSpID = lastSp ? lastSp->GetFormID() : 0;
-				const RE::FormID lastInfoID = mtm->lastTopicInfo ? mtm->lastTopicInfo->GetFormID() : 0;
-				RE::FormID openSp = 0;
-				RE::FormID openInfo = 0;
-				{
-					std::scoped_lock l(g_claimLock);
-					openSp = g_openLastSpeaker;
-					openInfo = g_openLastInfo;
+
+			auto lastSp = mtm->lastSpeaker.get();
+			const RE::FormID lastSpID = lastSp ? lastSp->GetFormID() : 0;
+			const RE::FormID lastInfoID = mtm->lastTopicInfo ? mtm->lastTopicInfo->GetFormID() : 0;
+			bool lastChanged = false;
+			{
+				std::scoped_lock l(g_claimLock);
+				if (lastSpID != g_openLastSpeaker || lastInfoID != g_openLastInfo) {
+					g_openLastSpeaker = lastSpID;
+					g_openLastInfo = lastInfoID;
+					lastChanged = true;
 				}
-				if (lastSpID != openSp || lastInfoID != openInfo) {
-					check(lastSp.get(), mtm->lastTopicInfo);
-				}
+			}
+			if (lastChanged) {
+				check(lastSp.get(), mtm->lastTopicInfo);
 			}
 		}
 
@@ -88,6 +90,8 @@ namespace MM::Events
 							std::scoped_lock l(g_claimLock);
 							g_openLastSpeaker = openSp;
 							g_openLastInfo = openInfo;
+							g_lastClaim = { 0, 0 };
+							g_lastClaimTime = {};
 						}
 						g_dialogueOpen.store(true, std::memory_order_relaxed);
 					} else {

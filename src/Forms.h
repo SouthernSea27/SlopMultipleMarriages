@@ -55,8 +55,10 @@ namespace MM::Forms
 		inline constexpr RE::FormID MarriageExcludedFaction = 0x00047A01;
 		inline constexpr RE::FormID PlayerMarriedFaction = 0x000C6472;
 		inline constexpr RE::FormID PlayerBedOwnership = 0x000F2073;
-		inline constexpr RE::FormID AmuletOfMara = 0x000C891B;  // ReligiousMaraLove
+		inline constexpr RE::FormID AmuletOfMara = 0x000C891B;     // ReligiousMaraLove
+		inline constexpr RE::FormID BondOfMatrimony = 0x000C5809;  // MarriageBondofMatrimony
 		inline constexpr RE::FormID FoodMarriageMeal = 0x000CD614;
+		inline constexpr RE::FormID SitCrossLeggedMarker = 0x000C4EFD;  // SitCrossLeggedMarker (FURN)
 		inline constexpr RE::FormID MarriageRested = 0x000CDA1D;  // Lover's Comfort
 		inline constexpr RE::FormID Gold001 = 0x0000000F;
 		inline constexpr RE::FormID SandboxCurrentLocation1024 = 0x000BFB6B;  // also SFF's wait/home package
@@ -194,7 +196,9 @@ namespace MM::Forms
 		RE::TESFaction*     playerMarried{ nullptr };
 		RE::TESFaction*     playerBedOwnership{ nullptr };
 		RE::TESBoundObject* amuletOfMara{ nullptr };
+		RE::TESBoundObject* bondOfMatrimony{ nullptr };
 		RE::TESBoundObject* meal{ nullptr };
+		RE::TESBoundObject* sitCrossLegged{ nullptr };
 		RE::SpellItem*      loversComfort{ nullptr };
 		RE::TESBoundObject* gold{ nullptr };
 		RE::TESPackage*     stayHere{ nullptr };      // SMM_SandboxHere (own copy, not shared with SFF)

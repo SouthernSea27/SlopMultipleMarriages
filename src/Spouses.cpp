@@ -914,6 +914,10 @@ namespace MM
 				player->AddObjectToContainer(f.meal, nullptr, 1, nullptr);
 				s->lastMealDay = GameDaysPassed();
 				SetRank(a_speaker, f.mealReadyFaction, -1);
+				Notify(fmt::format("{} gave you a Homecooked Meal.", s->name));
+			} else {
+				logger::warn("FIN_Cooking triggered for {} but meal not added (MealReady={}, mealForm={})",
+					s->name, s->MealReady(), f.meal != nullptr);
 			}
 		} else if (a_key == "FIN_Store") {
 			const auto gold = s->PendingIncome();

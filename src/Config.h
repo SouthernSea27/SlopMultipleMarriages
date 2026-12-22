@@ -30,6 +30,7 @@ namespace MM
 		std::int32_t guestFactionEach{ 3 };
 		bool         guestJarls{ false };            // jarls and stewards of holds where you are thane
 		bool         guestLimitToSeats{ true };      // invite only as many as the venue has seats
+		std::int32_t guestMaxCount{ 0 };             // 0 = no cap; when > 0, overrides all other guest count limits (including LimitToSeats)
 		std::int32_t guestWaitSeconds{ 120 };        // on the wedding day: start when all guests are there, or after this wait
 
 		// Homes
