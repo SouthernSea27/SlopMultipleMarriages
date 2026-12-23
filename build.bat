@@ -59,7 +59,7 @@ if errorlevel 1 goto fail
 if exist "%SRCZIP%" (
   >> build.log echo %SRCZIP% already exists - not overwriting.
 ) else (
-  tar -a -c -f "%SRCZIP%" src include tools dist\SlopMultipleMarriages.esp dist\Seq dist\SKSE\Plugins\SlopMultipleMarriages.ini CMakeLists.txt CMakePresets.json vcpkg.json version.txt build.bat README.md >> build.log 2>&1
+  tar -a -c -f "%SRCZIP%" --exclude=tools/__pycache__ --exclude=*.pyc src include tools dist\SlopMultipleMarriages.esp dist\Seq dist\SKSE\Plugins\SlopMultipleMarriages.ini CMakeLists.txt CMakePresets.json vcpkg.json version.txt build.bat README.md >> build.log 2>&1
   if errorlevel 1 goto fail
   >> build.log echo packaged %SRCZIP%
 )

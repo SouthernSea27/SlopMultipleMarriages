@@ -28,6 +28,7 @@ namespace MM::Forms
 		inline constexpr RE::FormID VanillaSpouseFaction = 0x815;
 		inline constexpr RE::FormID OwnBreezehome = 0x816;   // .. 0x81A: Honeyside, Proudspire, Vlindrel, Hjerim
 		inline constexpr RE::FormID WeddingScene = 0x820;
+		inline constexpr RE::FormID ForceGreetPkg = 0x824;
 		inline constexpr RE::FormID VenuePower = 0x831;
 	}
 
@@ -189,6 +190,7 @@ namespace MM::Forms
 		std::array<RE::TESGlobal*, 5> ownHouse{};   // Breezehome, Honeyside, Proudspire, Vlindrel, Hjerim
 		RE::TESQuest*   courtQuest{ nullptr };
 		RE::BGSScene*   weddingScene{ nullptr };
+		RE::TESPackage* forceGreetPkg{ nullptr };
 		RE::SpellItem*  venuePower{ nullptr };
 		RE::FormID      fileBase{ 0 };     // full FormID of local 0x000 (ESL prefix)
 

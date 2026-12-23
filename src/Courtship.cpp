@@ -860,6 +860,8 @@ namespace MM
 				for (auto id : guests_) {
 					auto* g = Ref(id);
 					if (!g || !g->Is3DLoaded() || g->IsDead()) continue;
+					auto* st = g->AsActorState();
+					if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) continue;
 					const float minAltar = std::min({ Dist(g, m[0]), Dist(g, m[1]), Dist(g, m[2]), Dist(g, m[5]) });
 					if (minAltar >= 120.0f) continue;
 					auto* side = Dist(g, m[3]) <= Dist(g, m[4]) ? m[3] : m[4];
@@ -943,51 +945,9 @@ namespace MM
 			stage_ = Stage::kReception;
 			receptionTime_ = 0.0f;
 			closingSpeechDone_ = false;
+			receptionCelebrated_ = false;
 			SyncGlobals();
 			for (auto id : guests_) Native::EvaluateSoon(id);
-			const auto guestIds = guests_;
-			Later(2500ms, [guestIds]() {
-				auto& c = Courtship::Get();
-				std::scoped_lock lk(c.lock_);
-				if (c.stage_ != Stage::kReception) return;
-				auto* player = RE::PlayerCharacter::GetSingleton();
-				const auto& idles = Forms::Get().cheerIdles;
-				if (!player || idles.empty()) return;
-				std::size_t idx = 0;
-				for (auto id : guestIds) {
-					auto* g = Ref(id);
-					if (!g || !g->Is3DLoaded() || g->IsDead() || Dist(g, player) > 1500.0f) continue;
-					auto* st = g->AsActorState();
-					if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) continue;
-					Papyrus::CallMethod(g, "Actor", "PlayIdle", idles[idx++ % idles.size()]);
-				}
-			});
-			if (f.wedBlockingTopic) {
-				std::vector<std::pair<float, RE::FormID>> nearGuests;
-				if (auto* player = RE::PlayerCharacter::GetSingleton()) {
-					for (auto id : guestIds) {
-						auto* g = Ref(id);
-						if (!g || !g->Is3DLoaded() || g->IsDead()) continue;
-						const float d = Dist(g, player);
-						if (d <= 1200.0f) nearGuests.emplace_back(d, id);
-					}
-					std::ranges::sort(nearGuests, {}, &std::pair<float, RE::FormID>::first);
-					constexpr std::chrono::milliseconds kDelays[] = { 2200ms, 4800ms, 7400ms };
-					for (std::size_t i = 0; i < nearGuests.size() && i < 3; ++i) {
-						const auto gid = nearGuests[i].second;
-						Later(kDelays[i], [gid]() {
-							auto& c = Courtship::Get();
-							std::scoped_lock lk(c.lock_);
-							if (c.stage_ != Stage::kReception || PlayerBusy()) return;
-							auto* g = Ref(gid);
-							auto* player = RE::PlayerCharacter::GetSingleton();
-							auto* topic = Forms::Get().wedBlockingTopic;
-							if (!g || !g->Is3DLoaded() || g->IsDead() || !player || !topic) return;
-							Papyrus::CallMethod(g, "ObjectReference", "Say", topic, player, false);
-						});
-					}
-				}
-			}
 			Notify("Congratulations! You exchanged Bonds of Matrimony. Talk to your spouse to choose your home, or speak with your guests.");
 			return;
 		}
@@ -1044,6 +1004,7 @@ namespace MM
 			stage_ = Stage::kNone;
 			receptionTime_ = 0.0f;
 			closingSpeechDone_ = false;
+			receptionCelebrated_ = false;
 			SyncGlobals();
 		}
 		Later(1000ms, [guestIds]() {
@@ -1190,7 +1151,8 @@ namespace MM
 					StartCeremony();
 				} else if (altarDist >= kAltarStartDist && !readyNotified_) {
 					readyNotified_ = true;
-					Notify("Everyone is gathered. Step up to the altar to begin the ceremony.");
+					Notify(everyone ? "Everyone is gathered. Step up to the altar to begin the ceremony."
+					                : "The wedding is ready. Step up to the altar to begin the ceremony.");
 				}
 			}
 			break;
@@ -1200,9 +1162,10 @@ namespace MM
 				PutOff("player left during the ceremony");
 				break;
 			}
-			if (ceremonyTime_ >= 22.0f && static_cast<int>(ceremonyTime_) % 4 == 0 && !PlayerBusy()) {
+			if (static_cast<int>(ceremonyTime_) % 4 == 0 && !PlayerBusy()) {
 				auto* officiant = Officiant();
-				if (officiant && officiant->Is3DLoaded() && !officiant->IsDead() && Dist(officiant, player) > 220.0f) {
+				const bool atVows = officiant && (officiant->GetCurrentPackage() == Forms::Get().forceGreetPkg || ceremonyTime_ >= 70.0f);
+				if (atVows && officiant->Is3DLoaded() && !officiant->IsDead() && Dist(officiant, player) > 220.0f) {
 					const auto curPos = officiant->GetPosition();
 					if (officiantStuckTicks_ > 0 && curPos.GetDistance(officiantLastPos_) < 15.0f) {
 						++officiantStuckTicks_;
@@ -1232,6 +1195,41 @@ namespace MM
 			break;
 		case Stage::kReception:
 			receptionTime_ += 1.0f;
+			if (!receptionCelebrated_ && receptionTime_ >= 3.0f && !PlayerBusy()) {
+				receptionCelebrated_ = true;
+				const auto& idles = Forms::Get().cheerIdles;
+				std::size_t idx = 0;
+				std::vector<std::pair<float, RE::FormID>> nearGuests;
+				for (auto id : guests_) {
+					auto* g = Ref(id);
+					if (!g || !g->Is3DLoaded() || g->IsDead()) continue;
+					const float d = Dist(g, player);
+					if (d <= 1500.0f && !idles.empty()) {
+						auto* st = g->AsActorState();
+						if (!st || st->GetSitSleepState() == RE::SIT_SLEEP_STATE::kNormal) {
+							Papyrus::CallMethod(g, "Actor", "PlayIdle", idles[idx++ % idles.size()]);
+						}
+					}
+					if (d <= 1200.0f) nearGuests.emplace_back(d, id);
+				}
+				if (auto* topic = Forms::Get().wedBlockingTopic; topic && !nearGuests.empty()) {
+					std::ranges::sort(nearGuests, {}, &std::pair<float, RE::FormID>::first);
+					Papyrus::CallMethod(Ref(nearGuests[0].second), "ObjectReference", "Say", topic, player, false);
+					if (nearGuests.size() >= 2) {
+						const auto gid2 = nearGuests[1].second;
+						Later(6500ms, [gid2]() {
+							auto& c = Courtship::Get();
+							std::scoped_lock lk(c.lock_);
+							if (c.stage_ != Stage::kReception || PlayerBusy()) return;
+							auto* g = Ref(gid2);
+							auto* pl = RE::PlayerCharacter::GetSingleton();
+							auto* tp = Forms::Get().wedBlockingTopic;
+							if (!g || !g->Is3DLoaded() || g->IsDead() || !pl || !tp) return;
+							Papyrus::CallMethod(g, "ObjectReference", "Say", tp, pl, false);
+						});
+					}
+				}
+			}
 			if (!closingSpeechDone_ && receptionTime_ >= 12.0f) {
 				closingSpeechDone_ = true;
 				Scene("Stop");
@@ -1511,6 +1509,7 @@ namespace MM
 		teleported_ = false;
 		readyNotified_ = false;
 		closingSpeechDone_ = false;
+		receptionCelebrated_ = false;
 		groundMarkersPlaced_ = false;
 		venueRealSeats_ = 0;
 		officiantLastPos_ = {};

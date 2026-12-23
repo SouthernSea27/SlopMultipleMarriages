@@ -116,6 +116,7 @@ namespace MM
 		bool                    teleported_{ false };
 		bool                    readyNotified_{ false };
 		bool                    closingSpeechDone_{ false };
+		bool                    receptionCelebrated_{ false };
 		bool                    groundMarkersPlaced_{ false };
 		std::size_t             venueRealSeats_{ 0 };
 		RE::NiPoint3            officiantLastPos_{};
