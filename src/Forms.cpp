@@ -1,5 +1,4 @@
 #include "Forms.h"
-#include "DialogueMap.inl"
 
 namespace MM::Forms
 {
@@ -108,13 +107,6 @@ namespace MM::Forms
 		r.stayHere = look.template operator()<RE::TESPackage>(SandboxHere);
 		r.guestFaction = look.template operator()<RE::TESFaction>(GuestFaction);
 		r.weddingQuest = look.template operator()<RE::TESQuest>(WeddingQuest);
-		r.wedBlockingTopic = nullptr;
-		for (const auto& entry : DialogueMap::kTopics) {
-			if (entry.topic == DialogueMap::Topic::WED_Blocking) {
-				r.wedBlockingTopic = look.template operator()<RE::TESTopic>(entry.local);
-				break;
-			}
-		}
 		r.fileBase = dh->LookupFormID(SpouseFaction, PluginName) & ~0xFFFu;
 
 		r.pluginLoaded = r.spouseFaction != nullptr;

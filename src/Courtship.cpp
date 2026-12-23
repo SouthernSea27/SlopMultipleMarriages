@@ -1198,35 +1198,14 @@ namespace MM
 			if (!receptionCelebrated_ && receptionTime_ >= 3.0f && !PlayerBusy()) {
 				receptionCelebrated_ = true;
 				const auto& idles = Forms::Get().cheerIdles;
-				std::size_t idx = 0;
-				std::vector<std::pair<float, RE::FormID>> nearGuests;
-				for (auto id : guests_) {
-					auto* g = Ref(id);
-					if (!g || !g->Is3DLoaded() || g->IsDead()) continue;
-					const float d = Dist(g, player);
-					if (d <= 1500.0f && !idles.empty()) {
+				if (!idles.empty()) {
+					std::size_t idx = 0;
+					for (auto id : guests_) {
+						auto* g = Ref(id);
+						if (!g || !g->Is3DLoaded() || g->IsDead() || Dist(g, player) > 1500.0f) continue;
 						auto* st = g->AsActorState();
-						if (!st || st->GetSitSleepState() == RE::SIT_SLEEP_STATE::kNormal) {
-							Papyrus::CallMethod(g, "Actor", "PlayIdle", idles[idx++ % idles.size()]);
-						}
-					}
-					if (d <= 1200.0f) nearGuests.emplace_back(d, id);
-				}
-				if (auto* topic = Forms::Get().wedBlockingTopic; topic && !nearGuests.empty()) {
-					std::ranges::sort(nearGuests, {}, &std::pair<float, RE::FormID>::first);
-					Papyrus::CallMethod(Ref(nearGuests[0].second), "ObjectReference", "Say", topic, player, false);
-					if (nearGuests.size() >= 2) {
-						const auto gid2 = nearGuests[1].second;
-						Later(6500ms, [gid2]() {
-							auto& c = Courtship::Get();
-							std::scoped_lock lk(c.lock_);
-							if (c.stage_ != Stage::kReception || PlayerBusy()) return;
-							auto* g = Ref(gid2);
-							auto* pl = RE::PlayerCharacter::GetSingleton();
-							auto* tp = Forms::Get().wedBlockingTopic;
-							if (!g || !g->Is3DLoaded() || g->IsDead() || !pl || !tp) return;
-							Papyrus::CallMethod(g, "ObjectReference", "Say", tp, pl, false);
-						});
+						if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) continue;
+						Papyrus::CallMethod(g, "Actor", "PlayIdle", idles[idx++ % idles.size()]);
 					}
 				}
 			}

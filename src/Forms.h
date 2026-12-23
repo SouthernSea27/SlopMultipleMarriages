@@ -214,7 +214,6 @@ namespace MM::Forms
 		RE::TESObjectCELL*  templeCell{ nullptr };
 		RE::TESFaction*     guestFaction{ nullptr };
 		RE::TESQuest*       weddingQuest{ nullptr };   // SMMWed: engagement journal, venue aliases, guests, ceremony scene
-		RE::TESTopic*       wedBlockingTopic{ nullptr };
 		std::vector<RE::TESIdleForm*> cheerIdles;
 
 		// SFF.esp (optional)
