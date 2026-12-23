@@ -114,9 +114,12 @@ namespace MM
 		float                   ceremonyTime_{ 0.0f };
 		float                   receptionTime_{ 0.0f };
 		bool                    teleported_{ false };
+		bool                    readyNotified_{ false };
 		bool                    closingSpeechDone_{ false };
 		bool                    groundMarkersPlaced_{ false };
 		std::size_t             venueRealSeats_{ 0 };
+		RE::NiPoint3            officiantLastPos_{};
+		int                     officiantStuckTicks_{ 0 };
 		std::unordered_map<RE::FormID, RE::NiPoint3> guestLastPos_;
 		std::unordered_map<RE::FormID, int>          guestStuckTicks_;
 		std::unordered_set<RE::FormID>               groundFallbackGuests_;

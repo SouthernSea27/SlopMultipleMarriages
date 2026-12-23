@@ -18,8 +18,8 @@ namespace MM
 		constexpr std::int32_t kPricePerSpouse = 1000;
 		constexpr float kStartDistance = 2500.0f;     // player this close to the venue on the wedding day: guests gather
 		constexpr float kLeaveDistance = 6000.0f;     // player this far away: the wedding is put off
-		constexpr float kPlayerAtAltar = 1500.0f;
-		constexpr float kInPlace = 350.0f;            // fiancé / officiant at their marker
+		constexpr float kAltarStartDist = 320.0f;     // player close enough to the altar to begin the ceremony
+		constexpr float kInPlace = 150.0f;            // fiancé / officiant at their marker
 		constexpr float kGuestArrived = 800.0f;       // guest near their side of the venue
 		constexpr float kSeatRadius = 1500.0f;
 		constexpr float kGuestSitRadius = 700.0f;     // matches SMMGuestSitA/B package radius
@@ -803,6 +803,9 @@ namespace MM
 		waited_ = 0.0f;
 		arrived_ = 0;
 		teleported_ = false;
+		readyNotified_ = false;
+		officiantLastPos_ = {};
+		officiantStuckTicks_ = 0;
 		guestLastPos_.clear();
 		guestStuckTicks_.clear();
 		groundFallbackGuests_.clear();
@@ -840,6 +843,42 @@ namespace MM
 	{
 		stage_ = Stage::kCeremony;
 		ceremonyTime_ = 0.0f;
+		readyNotified_ = false;
+		officiantLastPos_ = {};
+		officiantStuckTicks_ = 0;
+		std::array<RE::TESObjectREFR*, 6> m{};
+		if (ResolveVenue(venue_, m)) {
+			if (auto* officiant = Officiant(); officiant && Dist(officiant, m[1]) > 120.0f) {
+				officiant->MoveTo(m[1]);
+				officiant->EvaluatePackage(true, false);
+			}
+			if (auto* lover = Fiance(); lover && Dist(lover, m[2]) > 120.0f) {
+				lover->MoveTo(m[2]);
+				lover->EvaluatePackage(true, false);
+			}
+			if (auto* cell = m[0] ? m[0]->GetParentCell() : nullptr; cell && cell->IsAttached()) {
+				for (auto id : guests_) {
+					auto* g = Ref(id);
+					if (!g || !g->Is3DLoaded() || g->IsDead()) continue;
+					const float minAltar = std::min({ Dist(g, m[0]), Dist(g, m[1]), Dist(g, m[2]), Dist(g, m[5]) });
+					if (minAltar >= 120.0f) continue;
+					auto* side = Dist(g, m[3]) <= Dist(g, m[4]) ? m[3] : m[4];
+					const RE::NiPoint3 pg = g->GetPosition();
+					const RE::NiPoint3 ps = side->GetPosition();
+					const float dx = ps.x - pg.x;
+					const float dy = ps.y - pg.y;
+					const float len = std::hypot(dx, dy);
+					if (len > 1.0f) {
+						const RE::NiPoint3 desired{ pg.x + (dx / len) * 140.0f, pg.y + (dy / len) * 140.0f, pg.z };
+						const RE::NiPoint3 snapped = SnapToGround(cell, pg, desired);
+						if (std::abs(snapped.z - pg.z) <= kMaxGroundHeightDelta) {
+							g->SetPosition(snapped, true);
+						}
+					}
+					g->EvaluatePackage(true, false);
+				}
+			}
+		}
 		QuestStage(Forms::Stage::Vows);   // the vows line needs stage 30 (set by a script fragment in vanilla)
 		Later(500ms, []() { Scene("Start"); });
 		logger::info("Ceremony starting: {} of {} guest(s) arrived after {:.0f} s", arrived_, guests_.size(), waited_);
@@ -856,6 +895,9 @@ namespace MM
 		stage_ = Stage::kArranged;
 		waited_ = 0.0f;
 		teleported_ = false;
+		readyNotified_ = false;
+		officiantLastPos_ = {};
+		officiantStuckTicks_ = 0;
 		logger::info("Wedding put off: {}", a_why);
 		Notify("The wedding was put off. Come back to the venue to try again.");
 	}
@@ -885,6 +927,7 @@ namespace MM
 			if (f.bondOfMatrimony) {
 				if (auto* player = RE::PlayerCharacter::GetSingleton()) {
 					player->AddObjectToContainer(f.bondOfMatrimony, nullptr, 1, nullptr);
+					Native::PlayPickupSound(f.bondOfMatrimony);
 				}
 				if (ItemCount(lover, f.bondOfMatrimony) == 0) {
 					lover->AddObjectToContainer(f.bondOfMatrimony, nullptr, 1, nullptr);
@@ -901,6 +944,50 @@ namespace MM
 			receptionTime_ = 0.0f;
 			closingSpeechDone_ = false;
 			SyncGlobals();
+			for (auto id : guests_) Native::EvaluateSoon(id);
+			const auto guestIds = guests_;
+			Later(2500ms, [guestIds]() {
+				auto& c = Courtship::Get();
+				std::scoped_lock lk(c.lock_);
+				if (c.stage_ != Stage::kReception) return;
+				auto* player = RE::PlayerCharacter::GetSingleton();
+				const auto& idles = Forms::Get().cheerIdles;
+				if (!player || idles.empty()) return;
+				std::size_t idx = 0;
+				for (auto id : guestIds) {
+					auto* g = Ref(id);
+					if (!g || !g->Is3DLoaded() || g->IsDead() || Dist(g, player) > 1500.0f) continue;
+					auto* st = g->AsActorState();
+					if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) continue;
+					Papyrus::CallMethod(g, "Actor", "PlayIdle", idles[idx++ % idles.size()]);
+				}
+			});
+			if (f.wedBlockingTopic) {
+				std::vector<std::pair<float, RE::FormID>> nearGuests;
+				if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+					for (auto id : guestIds) {
+						auto* g = Ref(id);
+						if (!g || !g->Is3DLoaded() || g->IsDead()) continue;
+						const float d = Dist(g, player);
+						if (d <= 1200.0f) nearGuests.emplace_back(d, id);
+					}
+					std::ranges::sort(nearGuests, {}, &std::pair<float, RE::FormID>::first);
+					constexpr std::chrono::milliseconds kDelays[] = { 2200ms, 4800ms, 7400ms };
+					for (std::size_t i = 0; i < nearGuests.size() && i < 3; ++i) {
+						const auto gid = nearGuests[i].second;
+						Later(kDelays[i], [gid]() {
+							auto& c = Courtship::Get();
+							std::scoped_lock lk(c.lock_);
+							if (c.stage_ != Stage::kReception || PlayerBusy()) return;
+							auto* g = Ref(gid);
+							auto* player = RE::PlayerCharacter::GetSingleton();
+							auto* topic = Forms::Get().wedBlockingTopic;
+							if (!g || !g->Is3DLoaded() || g->IsDead() || !player || !topic) return;
+							Papyrus::CallMethod(g, "ObjectReference", "Say", topic, player, false);
+						});
+					}
+				}
+			}
 			Notify("Congratulations! You exchanged Bonds of Matrimony. Talk to your spouse to choose your home, or speak with your guests.");
 			return;
 		}
@@ -990,6 +1077,7 @@ namespace MM
 		auto* player = RE::PlayerCharacter::GetSingleton();
 		if (!player || !f.amuletOfMara) return;
 		player->AddObjectToContainer(f.amuletOfMara, nullptr, 1, nullptr);
+		Native::PlayPickupSound(f.amuletOfMara);
 		Notify("Amulet of Mara added to your inventory.");
 	}
 
@@ -1097,12 +1185,50 @@ namespace MM
 						officiant->MoveTo(m[1]);
 					}
 				}
-				if (playerDist < kPlayerAtAltar && !PlayerBusy()) StartCeremony();
+				const float altarDist = std::min(Dist(player, m[5]), Dist(player, m[0]));
+				if (altarDist < kAltarStartDist && !PlayerBusy()) {
+					StartCeremony();
+				} else if (altarDist >= kAltarStartDist && !readyNotified_) {
+					readyNotified_ = true;
+					Notify("Everyone is gathered. Step up to the altar to begin the ceremony.");
+				}
 			}
 			break;
 		case Stage::kCeremony:
 			ceremonyTime_ += 1.0f;
-			if (playerDist > kLeaveDistance) PutOff("player left during the ceremony");
+			if (playerDist > kLeaveDistance) {
+				PutOff("player left during the ceremony");
+				break;
+			}
+			if (ceremonyTime_ >= 22.0f && static_cast<int>(ceremonyTime_) % 4 == 0 && !PlayerBusy()) {
+				auto* officiant = Officiant();
+				if (officiant && officiant->Is3DLoaded() && !officiant->IsDead() && Dist(officiant, player) > 220.0f) {
+					const auto curPos = officiant->GetPosition();
+					if (officiantStuckTicks_ > 0 && curPos.GetDistance(officiantLastPos_) < 15.0f) {
+						++officiantStuckTicks_;
+					} else {
+						officiantStuckTicks_ = 1;
+					}
+					officiantLastPos_ = curPos;
+					if (officiantStuckTicks_ >= 3) {
+						officiantStuckTicks_ = 0;
+						auto* cell = player->GetParentCell();
+						const float a = player->GetAngleZ();
+						const RE::NiPoint3 fwd{ std::sin(a), std::cos(a), 0.0f };
+						const RE::NiPoint3 ppos = player->GetPosition();
+						const RE::NiPoint3 desired = ppos + fwd * 110.0f;
+						RE::NiPoint3 snapped = cell ? SnapToGround(cell, ppos, desired) : desired;
+						if (std::abs(snapped.z - ppos.z) > kMaxGroundHeightDelta) {
+							snapped = m[1]->GetPosition();
+						}
+						officiant->SetPosition(snapped, true);
+						officiant->EvaluatePackage(true, false);
+						logger::info("Rescued stuck officiant {} near player for ceremony ForceGreet", RefLabel(officiant));
+					}
+				} else {
+					officiantStuckTicks_ = 0;
+				}
+			}
 			break;
 		case Stage::kReception:
 			receptionTime_ += 1.0f;
@@ -1383,9 +1509,12 @@ namespace MM
 		ceremonyTime_ = 0.0f;
 		receptionTime_ = 0.0f;
 		teleported_ = false;
+		readyNotified_ = false;
 		closingSpeechDone_ = false;
 		groundMarkersPlaced_ = false;
 		venueRealSeats_ = 0;
+		officiantLastPos_ = {};
+		officiantStuckTicks_ = 0;
 		cachedStatus_ = {};
 		g_lastVanillaSpouse = 0;
 	}

@@ -1,4 +1,5 @@
 #include "Forms.h"
+#include "DialogueMap.inl"
 
 namespace MM::Forms
 {
@@ -38,6 +39,10 @@ namespace MM::Forms
 		r.sitCrossLegged = LookupVanilla<RE::TESBoundObject>(SitCrossLeggedMarker);
 		r.loversComfort = LookupVanilla<RE::SpellItem>(MarriageRested);
 		r.gold = LookupVanilla<RE::TESBoundObject>(Gold001);
+		r.cheerIdles.clear();
+		for (const auto idleId : { IdleApplaud2, IdleApplaud3, IdleApplaud4, IdleApplaud5, SpectatorClap, SpectatorCheer }) {
+			if (auto* idle = LookupVanilla<RE::TESIdleForm>(idleId)) r.cheerIdles.push_back(idle);
+		}
 		r.vanillaSandbox = LookupVanilla<RE::TESPackage>(SandboxCurrentLocation1024);
 		r.templeCell = LookupVanilla<RE::TESObjectCELL>(TempleOfMaraCell);
 		r.sffManaged = dh && dh->LookupModByName(SFFPlugin) ? dh->LookupForm<RE::TESFaction>(SFFManagedFaction, SFFPlugin) : nullptr;
@@ -102,6 +107,13 @@ namespace MM::Forms
 		r.stayHere = look.template operator()<RE::TESPackage>(SandboxHere);
 		r.guestFaction = look.template operator()<RE::TESFaction>(GuestFaction);
 		r.weddingQuest = look.template operator()<RE::TESQuest>(WeddingQuest);
+		r.wedBlockingTopic = nullptr;
+		for (const auto& entry : DialogueMap::kTopics) {
+			if (entry.topic == DialogueMap::Topic::WED_Blocking) {
+				r.wedBlockingTopic = look.template operator()<RE::TESTopic>(entry.local);
+				break;
+			}
+		}
 		r.fileBase = dh->LookupFormID(SpouseFaction, PluginName) & ~0xFFFu;
 
 		r.pluginLoaded = r.spouseFaction != nullptr;

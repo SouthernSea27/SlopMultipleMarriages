@@ -342,7 +342,8 @@ def build_dialogue(vm, voice_rows, info_map, topic_map):
 
 
 # ---------------------------------------------------------------- packages and scene
-def make_package(vm, name, edid, pldt=None, stage_conds=False, quest=True, topic=None, calm_sandbox=False):
+def make_package(vm, name, edid, pldt=None, stage_conds=False, quest=True, topic=None, calm_sandbox=False,
+                 keep_married_end=False, forcegreet_radius=None):
     pairs = subs_of(vm["packages"][name])
     unams = [b[0] for st, b in pairs if st == "UNAM" and len(b) == 1]
     calm_overrides = {
@@ -356,6 +357,7 @@ def make_package(vm, name, edid, pldt=None, stage_conds=False, quest=True, topic
         0x1F: b"\x00",       # Allow Special Furniture
     }
     patched_unams = set()
+    fg_patched = False
     out, first_pldt_done = [], False
     data_idx = -1
     in_data = False
@@ -367,7 +369,7 @@ def make_package(vm, name, edid, pldt=None, stage_conds=False, quest=True, topic
                 func = struct.unpack_from("<H", c, CTDA_FUNC)[0]
                 op = c[0] >> 5
                 val = struct.unpack_from("<f", c, 4)[0]
-                if func == F_GetStage and op == LT and val == 100.0:
+                if not keep_married_end and func == F_GetStage and op == LT and val == 100.0:
                     struct.pack_into("<f", c, 4, float(ST_DONE))
             out.append((st, bytes(c)))
             continue
@@ -384,6 +386,12 @@ def make_package(vm, name, edid, pldt=None, stage_conds=False, quest=True, topic
                 out.append((st, struct.pack("<IIi", *pldt)))
                 first_pldt_done = True
                 continue
+            if st == "PLDT" and forcegreet_radius is not None:
+                p_typ, p_ref, p_rad = struct.unpack("<IIi", b)
+                if p_typ == 0 and p_ref == 0x14 and p_rad == 300:
+                    out.append((st, struct.pack("<IIi", p_typ, p_ref, forcegreet_radius)))
+                    fg_patched = True
+                    continue
             if calm_sandbox and data_idx < len(unams) and unams[data_idx] in calm_overrides:
                 u = unams[data_idx]
                 patched_unams.add(u)
@@ -397,6 +405,8 @@ def make_package(vm, name, edid, pldt=None, stage_conds=False, quest=True, topic
         out.append((st, b))
     if calm_sandbox:
         assert 0x07 in patched_unams and 0x1D in patched_unams, f"calm_sandbox failed on {edid}: {patched_unams}"
+    if forcegreet_radius is not None:
+        assert fg_patched, f"forcegreet_radius failed to patch PLDT on {edid}"
     if stage_conds:
         ins = next(i for i, (st, _) in enumerate(out) if st == "PKCU")
         out[ins:ins] = [("CTDA", ctda(F_GetStage, ID["QUST_Wed"], GE, float(ST_ARRANGED))),
@@ -416,9 +426,9 @@ def build_packages(vm, topic_ids):
         Record("PACK", ID["PACK_PriestTravel"], make_package(vm, "PriestTravel", "SMMOfficiantTravel", (ALIAS_LOC, A_OFF_MARK, 0))),
         Record("PACK", ID["PACK_LoverTravel"], make_package(vm, "LoverTravel", "SMMLoverTravel", (ALIAS_LOC, A_LOVER_MARK, 0))),
         Record("PACK", ID["PACK_PlayerTravel"], make_package(vm, "PlayerTravel", "SMMPlayerTravel", (ALIAS_LOC, A_PLAYER_SPOT, 0))),
-        Record("PACK", ID["PACK_ForceGreet"], make_package(vm, "ForceGreet", "SMMOfficiantForceGreet", None, quest=False, topic=vows)),
-        Record("PACK", ID["PACK_GuestA"], make_package(vm, "GuestSitA", "SMMGuestSitA", (ALIAS_LOC, A_SIDE_A, 700))),
-        Record("PACK", ID["PACK_GuestB"], make_package(vm, "GuestSitB", "SMMGuestSitB", (ALIAS_LOC, A_SIDE_B, 700))),
+        Record("PACK", ID["PACK_ForceGreet"], make_package(vm, "ForceGreet", "SMMOfficiantForceGreet", None, quest=False, topic=vows, forcegreet_radius=450)),
+        Record("PACK", ID["PACK_GuestA"], make_package(vm, "GuestSitA", "SMMGuestSitA", (ALIAS_LOC, A_SIDE_A, 700), keep_married_end=True)),
+        Record("PACK", ID["PACK_GuestB"], make_package(vm, "GuestSitB", "SMMGuestSitB", (ALIAS_LOC, A_SIDE_B, 700), keep_married_end=True)),
         Record("PACK", ID["PACK_GuestStandA"], make_package(vm, "Sandbox", "SMMGuestStandA", (ALIAS_LOC, A_SIDE_A, 450), stage_conds=True, calm_sandbox=True)),
         Record("PACK", ID["PACK_GuestStandB"], make_package(vm, "Sandbox", "SMMGuestStandB", (ALIAS_LOC, A_SIDE_B, 450), stage_conds=True, calm_sandbox=True)),
         # spouses' "stay where they are" home (unchanged from 1.x)

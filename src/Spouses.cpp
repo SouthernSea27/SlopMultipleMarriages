@@ -912,6 +912,7 @@ namespace MM
 		} else if (a_key == "FIN_Cooking") {
 			if (s->MealReady() && f.meal) {
 				player->AddObjectToContainer(f.meal, nullptr, 1, nullptr);
+				Native::PlayPickupSound(f.meal);
 				s->lastMealDay = GameDaysPassed();
 				SetRank(a_speaker, f.mealReadyFaction, -1);
 				Notify(fmt::format("{} gave you a Homecooked Meal.", s->name));

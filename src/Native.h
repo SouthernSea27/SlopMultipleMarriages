@@ -38,8 +38,31 @@ namespace MM::Native
 		}
 	}
 
-	inline constexpr RE::FormID kGoldDownSound = 0x0003E955;  // ITMGoldDownSD
-	inline constexpr RE::FormID kGoldUpSound = 0x0003E952;    // ITMGoldUpSD
+	inline constexpr RE::FormID kGoldDownSound = 0x0003E955;        // ITMGoldDownSD
+	inline constexpr RE::FormID kGoldUpSound = 0x0003E952;          // ITMGoldUpSD
+	inline constexpr RE::FormID kGenericUpSound = 0x0003C7BA;       // ITMGenericUpSD
+	inline constexpr RE::FormID kIngredientUpSound = 0x0003C7C2;    // ITMGenericIngredientUpSD
+	inline constexpr RE::FormID kPotionUpSound = 0x0003EDBD;        // ITMPotionUpSD
+	inline constexpr RE::FormID kClothingUpSound = 0x0003E879;      // ITMClothingUpSD
+
+	inline void PlayPickupSound(RE::TESBoundObject* a_item)
+	{
+		if (!a_item) return;
+		if (auto* ps = a_item->As<RE::BGSPickupPutdownSounds>(); ps && ps->pickupSound) {
+			if (auto* audio = RE::BSAudioManager::GetSingleton()) {
+				RE::BSSoundHandle h;
+				if (audio->BuildSoundDataFromDescriptor(h, ps->pickupSound)) {
+					h.Play();
+					return;
+				}
+			}
+		}
+		if (auto* alch = a_item->As<RE::AlchemyItem>()) {
+			PlayFormSound(alch->IsFood() ? kIngredientUpSound : kPotionUpSound);
+		} else {
+			PlayFormSound(kGenericUpSound);
+		}
+	}
 
 	// Re-evaluate AI shortly after queued Papyrus package overrides have run.
 	void EvaluateSoon(RE::FormID a_ref);

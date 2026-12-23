@@ -59,6 +59,12 @@ namespace MM::Forms
 		inline constexpr RE::FormID BondOfMatrimony = 0x000C5809;  // MarriageBondofMatrimony
 		inline constexpr RE::FormID FoodMarriageMeal = 0x000CD614;
 		inline constexpr RE::FormID SitCrossLeggedMarker = 0x000C4EFD;  // SitCrossLeggedMarker (FURN)
+		inline constexpr RE::FormID IdleApplaud2 = 0x000D8730;
+		inline constexpr RE::FormID IdleApplaud3 = 0x000D8731;
+		inline constexpr RE::FormID IdleApplaud4 = 0x000D8732;
+		inline constexpr RE::FormID IdleApplaud5 = 0x000D8733;
+		inline constexpr RE::FormID SpectatorClap = 0x00066375;
+		inline constexpr RE::FormID SpectatorCheer = 0x00066374;
 		inline constexpr RE::FormID MarriageRested = 0x000CDA1D;  // Lover's Comfort
 		inline constexpr RE::FormID Gold001 = 0x0000000F;
 		inline constexpr RE::FormID SandboxCurrentLocation1024 = 0x000BFB6B;  // also SFF's wait/home package
@@ -206,6 +212,8 @@ namespace MM::Forms
 		RE::TESObjectCELL*  templeCell{ nullptr };
 		RE::TESFaction*     guestFaction{ nullptr };
 		RE::TESQuest*       weddingQuest{ nullptr };   // SMMWed: engagement journal, venue aliases, guests, ceremony scene
+		RE::TESTopic*       wedBlockingTopic{ nullptr };
+		std::vector<RE::TESIdleForm*> cheerIdles;
 
 		// SFF.esp (optional)
 		RE::TESFaction*     sffManaged{ nullptr };
