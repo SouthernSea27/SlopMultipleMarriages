@@ -83,7 +83,7 @@ namespace MM
 		void ApplySeatLimit();
 		void ReleaseGuests();
 		void PlaceGroundSitMarkers(const std::array<RE::TESObjectREFR*, 6>& a_m, std::size_t a_count);
-		void CleanupGroundMarkers(bool a_defer = false);
+		void CleanupGroundMarkers(bool a_defer = false, std::vector<RE::FormID> a_reevalAfter = {});
 		void DeleteGroundMarkersNow(const std::vector<RE::FormID>& a_ids);
 		void RetryPendingGroundCleanup();
 		void SpreadJammedGuests(const std::array<RE::TESObjectREFR*, 6>& a_m);
@@ -105,6 +105,7 @@ namespace MM
 		std::vector<std::uint32_t> guestSlots_;                // alias ID parallel to guests_
 		std::vector<std::pair<std::string, std::string>> guestNames_;
 		std::vector<RE::FormID> groundMarkers_;                // temporary SitCrossLeggedMarker refs for overflow guests
+		std::vector<RE::FormID> deferredMarkers_;              // markers waiting for the deferred delete timer (still saved!)
 		std::vector<RE::FormID> pendingCleanupMarkers_;        // markers that couldn't be looked up yet (retried on load/tick)
 
 		// runtime
@@ -117,6 +118,7 @@ namespace MM
 		bool                    groundMarkersPlaced_{ false };
 		std::size_t             venueRealSeats_{ 0 };
 		std::unordered_map<RE::FormID, RE::NiPoint3> guestLastPos_;
+		std::unordered_map<RE::FormID, int>          guestStuckTicks_;
 		CourtshipStatus         cachedStatus_{};
 	};
 }

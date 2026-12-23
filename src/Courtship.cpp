@@ -532,18 +532,18 @@ namespace MM
 		if (Config().guestMaxCount > 0 || !Config().guestLimitToSeats || guests_.empty()) return;
 		std::array<RE::TESObjectREFR*, 6> m{};
 		if (!ResolveVenue(venue_, m)) return;
-		const auto seats = Guests::CountSeatsNear(m[0], kSeatRadius);
+		const auto seats = Guests::CountReachableFreeSeats(m[3], m[4], kGuestSitRadius, guests_);
 		if (!seats) {
 			logger::info("Seat limit: venue not loaded yet, checked again on the wedding day");
 			return;
 		}
 		if (*seats == 0) {
-			logger::info("Seat limit: venue has 0 chairs, keeping all {} guest(s) standing", guests_.size());
+			logger::info("Seat limit: venue has 0 reachable free chairs, keeping all {} guest(s) standing", guests_.size());
 			return;
 		}
 		std::size_t cap = *seats;
 		if (venue_ == 0) {
-			// FindSeats() excludes Dinya's and Briehl's reserved seats, so don't count them against regular seats.
+			// CountReachableFreeSeats() excludes Dinya's and Briehl's reserved seats, so don't count them against regular seats.
 			for (auto id : guests_) {
 				if (id == Forms::Vanilla::DinyaRef || id == Forms::Vanilla::BriehlRef) ++cap;
 			}
@@ -573,14 +573,35 @@ namespace MM
 		logger::info("Seat limit: {} seat(s) (cap {}), {} guest(s) sent home", *seats, cap, dropped);
 	}
 
+	namespace
+	{
+		enum class MarkerDeleteResult { kDeleted, kNotFound, kWrongBase };
+
+		MarkerDeleteResult TryDeleteGroundMarker(RE::FormID a_id)
+		{
+			auto* r = RE::TESForm::LookupByID<RE::TESObjectREFR>(a_id);
+			if (!r) return MarkerDeleteResult::kNotFound;
+			auto* base = r->GetBaseObject();
+			if (!base || base->GetFormID() != Forms::Vanilla::SitCrossLeggedMarker) {
+				logger::warn("Ground-sit marker {:08X} refers to unexpected base {:08X}; dropping ID without deleting",
+					a_id, base ? base->GetFormID() : 0);
+				return MarkerDeleteResult::kWrongBase;
+			}
+			r->Disable();
+			r->SetDelete(true);
+			return MarkerDeleteResult::kDeleted;
+		}
+	}
+
 	void Courtship::DeleteGroundMarkersNow(const std::vector<RE::FormID>& a_ids)
 	{
 		std::scoped_lock l(lock_);
 		for (auto id : a_ids) {
-			if (auto* r = RE::TESForm::LookupByID<RE::TESObjectREFR>(id)) {
-				r->Disable();
-				r->SetDelete(true);
-			} else if (std::ranges::find(pendingCleanupMarkers_, id) == pendingCleanupMarkers_.end()) {
+			// Remove from deferredMarkers_ if it was waiting for a deferred delete timer.
+			std::erase(deferredMarkers_, id);
+			const auto res = TryDeleteGroundMarker(id);
+			if (res == MarkerDeleteResult::kNotFound &&
+				std::ranges::find(pendingCleanupMarkers_, id) == pendingCleanupMarkers_.end()) {
 				pendingCleanupMarkers_.push_back(id);
 				logger::warn("Ground-sit marker {:08X} not found during cleanup; will retry later", id);
 			}
@@ -592,35 +613,49 @@ namespace MM
 		if (pendingCleanupMarkers_.empty()) return;
 		std::vector<RE::FormID> remaining;
 		std::size_t deleted = 0;
+		std::size_t dropped = 0;
 		for (auto id : pendingCleanupMarkers_) {
-			if (auto* r = RE::TESForm::LookupByID<RE::TESObjectREFR>(id)) {
-				r->Disable();
-				r->SetDelete(true);
+			const auto res = TryDeleteGroundMarker(id);
+			if (res == MarkerDeleteResult::kDeleted) {
 				++deleted;
+			} else if (res == MarkerDeleteResult::kWrongBase) {
+				++dropped;
 			} else {
 				remaining.push_back(id);
 			}
 		}
 		pendingCleanupMarkers_ = std::move(remaining);
-		if (deleted > 0) {
-			logger::info("Cleaned up {} deferred ground-sit marker(s) ({} still pending)", deleted, pendingCleanupMarkers_.size());
+		if (deleted > 0 || dropped > 0) {
+			logger::info("Cleaned up {} deferred ground-sit marker(s), dropped {} invalid ID(s) ({} still pending)",
+				deleted, dropped, pendingCleanupMarkers_.size());
 		}
 	}
 
-	void Courtship::CleanupGroundMarkers(bool a_defer)
+	void Courtship::CleanupGroundMarkers(bool a_defer, std::vector<RE::FormID> a_reevalAfter)
 	{
 		std::scoped_lock l(lock_);
 		groundMarkersPlaced_ = false;
-		if (groundMarkers_.empty()) return;
+		if (groundMarkers_.empty()) {
+			for (auto id : a_reevalAfter) Native::EvaluateSoon(id);
+			return;
+		}
 		auto toDelete = std::move(groundMarkers_);
 		groundMarkers_.clear();
 		if (a_defer) {
+			// Keep IDs in deferredMarkers_ so a save made during the 3.5 s window still tracks them.
+			for (auto id : toDelete) {
+				if (std::ranges::find(deferredMarkers_, id) == deferredMarkers_.end()) {
+					deferredMarkers_.push_back(id);
+				}
+			}
+			for (auto id : a_reevalAfter) Native::EvaluateSoon(id);
 			// Give seated guests a moment to stand up after their sit packages end before deleting the markers.
 			Later(3500ms, [toDelete = std::move(toDelete)]() {
 				Courtship::Get().DeleteGroundMarkersNow(toDelete);
 			});
 		} else {
 			DeleteGroundMarkersNow(toDelete);
+			for (auto id : a_reevalAfter) Native::EvaluateSoon(id);
 		}
 	}
 
@@ -719,12 +754,16 @@ namespace MM
 			auto* st = g->AsActorState();
 			if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) {
 				guestLastPos_.erase(id);
+				guestStuckTicks_.erase(id);
 				continue;
 			}
 			const auto curPos = g->GetPosition();
 			auto it = guestLastPos_.find(id);
 			if (it != guestLastPos_.end() && curPos.GetDistance(it->second) < 15.0f) {
+				++guestStuckTicks_[id];
 				stuckStanding.push_back(g);
+			} else {
+				guestStuckTicks_[id] = 0;
 			}
 			guestLastPos_[id] = curPos;
 		}
@@ -764,6 +803,7 @@ namespace MM
 		arrived_ = 0;
 		teleported_ = false;
 		guestLastPos_.clear();
+		guestStuckTicks_.clear();
 		CleanupGroundMarkers(false);
 		QuestStage(Forms::Stage::Day);
 		ApplySeatLimit();
@@ -802,9 +842,9 @@ namespace MM
 	{
 		Scene("Stop");
 		QuestStage(Forms::Stage::Arranged);
-		for (auto id : guests_) Native::EvaluateSoon(id);
-		CleanupGroundMarkers(true);
+		// Keep ground markers until the next gathering (sit packages remain valid at stage 10).
 		guestLastPos_.clear();
+		guestStuckTicks_.clear();
 		stage_ = Stage::kArranged;
 		waited_ = 0.0f;
 		teleported_ = false;
@@ -858,21 +898,24 @@ namespace MM
 		}
 		SetRelationshipRank(lover, 0);
 		Notify(fmt::format("You walked out on your wedding with {}.", lover->GetDisplayFullName()));
-		for (auto id : guests_) Native::EvaluateSoon(id);
+		const auto guestIds = guests_;
 		ReleaseGuests();
 		guestLastPos_.clear();
+		guestStuckTicks_.clear();
 		fiance_ = 0;
 		stage_ = Stage::kNone;
 		permission_ = false;
 		officiant_ = 0;
 		SyncGlobals();
 		// Let the last line finish, then end the scene and the quest (never call CompleteQuest on a repeatable quest),
-		// and remove ground markers after guests stand up.
-		Later(6000ms, []() {
+		// re-evaluate guests after the quest stops, and remove ground markers after they stand up.
+		Later(6000ms, [guestIds]() {
 			Scene("Stop");
 			QuestStage(Forms::Stage::Done);
-			Later(1000ms, []() { StopWeddingQuest(); });
-			Courtship::Get().CleanupGroundMarkers(true);
+			Later(1000ms, [guestIds]() {
+				StopWeddingQuest();
+				Courtship::Get().CleanupGroundMarkers(true, guestIds);
+			});
 		});
 	}
 
@@ -889,15 +932,17 @@ namespace MM
 	void Courtship::EndReception()
 	{
 		RE::FormID sp = 0;
+		std::vector<RE::FormID> guestIds;
 		{
 			std::scoped_lock l(lock_);
 			if (stage_ != Stage::kReception) return;
 			Scene("Stop");
 			QuestStage(Forms::Stage::Done);
-			for (auto id : guests_) Native::EvaluateSoon(id);
+			guestIds = guests_;
 			ReleaseGuests();
-			CleanupGroundMarkers(true);
+			CleanupGroundMarkers(true, guestIds);
 			guestLastPos_.clear();
+			guestStuckTicks_.clear();
 			sp = receptionSpouse_;
 			receptionSpouse_ = 0;
 			officiant_ = 0;
@@ -906,7 +951,10 @@ namespace MM
 			closingSpeechDone_ = false;
 			SyncGlobals();
 		}
-		Later(1000ms, []() { StopWeddingQuest(); });
+		Later(1000ms, [guestIds]() {
+			StopWeddingQuest();
+			for (auto id : guestIds) Native::EvaluateSoon(id);
+		});
 		if (sp) Spouses::Get().ApplyHomeFor(sp);
 		logger::info("Wedding reception ended");
 	}
@@ -981,30 +1029,37 @@ namespace MM
 					break;
 				}
 				waited_ += 1.0f;
-				if (!groundMarkersPlaced_ && waited_ >= 5.0f) {
-					std::size_t unseatedArrived = 0;
+				if (static_cast<int>(waited_) % 5 == 0) {
+					SpreadJammedGuests(m);
+				}
+				if (!groundMarkersPlaced_ && waited_ >= 5.0f && guests_.size() > venueRealSeats_) {
+					// Real overflow beyond reachable free seats: place ground markers so extra guests can sit.
+					const std::size_t overflow = guests_.size() - venueRealSeats_;
+					PlaceGroundSitMarkers(m, overflow + 2);
 					for (auto id : guests_) {
-						if (auto* g = Ref(id); g && g->Is3DLoaded() && std::min(Dist(g, m[3]), Dist(g, m[4])) < kGuestArrived) {
+						if (auto* g = Ref(id); g && g->Is3DLoaded()) {
 							auto* st = g->AsActorState();
-							if (!st || st->GetSitSleepState() == RE::SIT_SLEEP_STATE::kNormal) ++unseatedArrived;
-						}
-					}
-					const std::size_t overflow = guests_.size() > venueRealSeats_ ? (guests_.size() - venueRealSeats_) : 0;
-					const std::size_t needed = std::min(guests_.size(), std::max(overflow, unseatedArrived));
-					if (needed > 0) {
-						PlaceGroundSitMarkers(m, needed + 2);
-						for (auto id : guests_) {
-							if (auto* g = Ref(id); g && g->Is3DLoaded()) {
-								auto* st = g->AsActorState();
-								if (!st || st->GetSitSleepState() == RE::SIT_SLEEP_STATE::kNormal) {
-									g->EvaluatePackage(true, false);
-								}
+							if (!st || st->GetSitSleepState() == RE::SIT_SLEEP_STATE::kNormal) {
+								g->EvaluatePackage(true, false);
 							}
 						}
 					}
-				}
-				if (static_cast<int>(waited_) % 5 == 0) {
-					SpreadJammedGuests(m);
+				} else if (!groundMarkersPlaced_ && waited_ >= 15.0f) {
+					// Fallback only for arrived guests who have stood still unseated across 2+ checks (~10 s).
+					std::vector<RE::Actor*> stuckUnseated;
+					for (auto id : guests_) {
+						auto* g = Ref(id);
+						if (!g || !g->Is3DLoaded() || std::min(Dist(g, m[3]), Dist(g, m[4])) >= kGuestArrived) continue;
+						auto* st = g->AsActorState();
+						if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) continue;
+						if (auto it = guestStuckTicks_.find(id); it != guestStuckTicks_.end() && it->second >= 2) {
+							stuckUnseated.push_back(g);
+						}
+					}
+					if (!stuckUnseated.empty()) {
+						PlaceGroundSitMarkers(m, stuckUnseated.size());
+						for (auto* g : stuckUnseated) g->EvaluatePackage(true, false);
+					}
 				}
 				auto* lover = Fiance();
 				auto* officiant = Officiant();
@@ -1212,9 +1267,10 @@ namespace MM
 			WriteString(a_intfc, i < guestNames_.size() ? guestNames_[i].first : std::string());
 			WriteString(a_intfc, i < guestNames_.size() ? guestNames_[i].second : std::string());
 		}
-		const auto totalMarkers = groundMarkers_.size() + pendingCleanupMarkers_.size();
+		const auto totalMarkers = groundMarkers_.size() + deferredMarkers_.size() + pendingCleanupMarkers_.size();
 		a_intfc->WriteRecordData(static_cast<std::uint32_t>(totalMarkers));
 		for (auto id : groundMarkers_) a_intfc->WriteRecordData(id);
+		for (auto id : deferredMarkers_) a_intfc->WriteRecordData(id);
 		for (auto id : pendingCleanupMarkers_) a_intfc->WriteRecordData(id);
 	}
 
@@ -1304,8 +1360,10 @@ namespace MM
 		guestSlots_.clear();
 		guestNames_.clear();
 		groundMarkers_.clear();
+		deferredMarkers_.clear();
 		pendingCleanupMarkers_.clear();
 		guestLastPos_.clear();
+		guestStuckTicks_.clear();
 		waited_ = 0.0f;
 		arrived_ = 0;
 		ceremonyTime_ = 0.0f;

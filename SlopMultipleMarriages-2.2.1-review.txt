@@ -1,0 +1,81 @@
+Slop Multiple Marriages 2.2.1 - review
+Compared against 2.2.0 (release source zips). Review only: no code was changed.
+Date: 2026-12-23
+"Confirmed" = traced in the code or files. "Hypothesis" = depends on engine behaviour, needs the game. Nothing was run in game.
+
+BUILD / PACKAGE  (confirmed)
+- Build finished; warnings only from SKSEMenuFramework.h. 815 voice files, 0 lines without voice.
+- Build zip, separate source zip and PDB present, versioned; 2.2.0 not overwritten. DLL reports 2.2.1.
+- ESP unchanged from 2.2.0. ESP and INI in the build match the source zip.
+
+STATUS OF THE 2.2.0 FINDINGS
+1. Un-jamming guests ................. FIXED. Only guests who moved < 15 units in 5 s, height limit 40, only the moved guest is
+                                       re-evaluated.
+2. Seats counted out of reach ........ FIXED for ground markers (700 from side A/B, seats taken by others excluded).
+                                       Side effect: see B. The seat limit itself still uses the old count: see F.
+3. Markers deleted under guests ...... MOSTLY. Reception end and called-off engagement fine. Walk-out and put-off: see E.
+4. Markers left in the save .......... PARTLY. Persistent now, missing ones are logged and retried. New problems: see A and D.
+5. Line handled twice ................ FIXED, but with a regression: see C.
+6. MaxGuests text .................... FIXED. (46 still needs 3+ guests on the fiance's side; unchanged, minor.)
+7. Height check on ground spots ...... FIXED.
+8. README ............................ FIXED.
+
+NEW FINDINGS
+
+A. MEDIUM - Marker cleanup can delete an unrelated object
+   Courtship.cpp, DeleteGroundMarkersNow / RetryPendingGroundCleanup.
+   Confirmed: an ID that isn't found is retried every second, without limit, and is written to the save. When something with that
+   ID turns up, it is disabled and deleted without checking what it is.
+   These are runtime (FF...) IDs, which the game can hand out again to another created object: a dropped item, a spawned NPC.
+   Rare, but the loss would be permanent and look random. Most likely source: a 2.2.0 save whose temporary markers are gone.
+   Suggest: delete only if the base object is SitCrossLeggedMarker; otherwise drop the ID from the list. Do this in both places.
+
+B. MEDIUM - Floor seats now appear at normal weddings that have enough benches
+   Courtship.cpp, Update, "unseatedArrived".
+   Confirmed: from 5 s on, one guest within 800 units who isn't sitting yet is enough to place markers (guests needed + 2).
+   A guest walking to a bench counts. So even with default settings, the first guest walking in triggers at least 3 floor seats.
+   Hypothesis: guests may then choose the floor while benches are free.
+   Suggest: place markers for the real overflow only (guests - reachable free seats). If a fallback is wanted, use it only for
+   guests who have stood still for a while; guestLastPos_ already tracks that.
+
+C. LOW/MEDIUM - Going back to an earlier home in the same conversation is ignored
+   Events.cpp, Claim.
+   Confirmed: each line now counts once per conversation, and house-move lines don't end the conversation. Solitude -> Whiterun ->
+   Solitude: the spouse says the Solitude line again, but the home stays Whiterun. In 2.2.0 this worked.
+   Suggest: use the per-conversation list only for the "previous line" check. Let the current line count again when it has
+   changed since the last poll.
+
+D. LOW/MEDIUM - Saving within 3.5 s of a cleanup loses the markers
+   Courtship.cpp, CleanupGroundMarkers(true) / Save.
+   Confirmed: during the delay the IDs exist only inside the timer, in neither saved list. A save made then (an autosave, for
+   example) keeps the markers but not their IDs. As they are persistent now, invisible floor seats stay for good in that save.
+   Suggest: keep them in a saved "delete after" list until they are really deleted.
+
+E. LOW - Two cases where guests aren't really released first
+   - PutOff: the quest goes back to stage 10, and the sit package is valid from 10 to 199. Guests keep sitting and the marker is
+     still deleted under them after 3.5 s. (Confirmed. The player is far away, so it will rarely be seen.)
+   - Walk-out: the re-evaluation runs 0.3 s in, but the packages stay valid until the quest is done at 6 s. After that nobody is
+     told to get up; it relies on the quest stop at 7 s, 2.5 s before the deletion at 9.5 s. (Probably enough: hypothesis.)
+   Suggest: copy the guest list and re-evaluate after the quest stops. For PutOff, leave the markers until the next gathering.
+
+F. LOW - The seat limit and the ground markers count differently
+   ApplySeatLimit still counts seats up to 1500 from the centre (Temple: the whole cell). With "Limit guests to the number of
+   seats" on, more guests can stay than there are reachable seats; the extra ones now sit on the ground.
+   Suggest: use CountReachableFreeSeats there too, or mention it in the help text.
+
+CHECKED, FINE
+- Save format is still v4 and compatible with 2.2.0 and 2.1.1 saves.
+- Timers don't run into another loaded save. A new gathering's markers aren't touched by an older delayed cleanup.
+- Two jammed guests aren't both pushed: the second is checked against the new position.
+
+VERDICT
+Most of 2.2.0 is fixed and no crash was found by reading. Fix A and B before release; C and D are small changes worth doing in
+the same build.
+
+TEST IN GAME
+1) Do guests use the ground markers at all? (still the main unknown) Outdoor venue without chairs, MaxGuests=10.
+2) Default settings, Temple: does the log show "Placed N ground-sit marker(s)", and does anyone sit on the floor next to a free
+   bench? (B)
+3) Solitude -> Whiterun -> Solitude in one conversation: which home does the Spouses tab show? (C)
+4) Say no at the vows with guests on the ground: do they stand up normally? (E)
+5) Load a 2.2.0 save made during a gathering: look for "not found during cleanup; will retry later" in the log. (A)

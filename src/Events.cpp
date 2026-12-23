@@ -12,18 +12,39 @@ namespace MM::Events
 	{
 		void Task(std::function<void()> a_fn) { SKSE::GetTaskInterface()->AddTask(std::move(a_fn)); }
 
-		// One action per spoken line in a conversation, whichever path sees it first.
+		// One action per spoken line transition.
+		// - g_lastFiredKey guards currentTopicInfo against firing repeatedly while the same line stays active
+		//   (or immediately after it was claimed as lastTopicInfo), while still allowing Solitude -> Whiterun -> Solitude.
+		// - g_claimedInConvo guards lastTopicInfo so a previously handled line reported later as lastTopicInfo is never doubled.
 		std::mutex                            g_claimLock;
 		std::unordered_set<std::uint64_t>     g_claimedInConvo;
+		std::uint64_t                         g_lastFiredKey{ 0 };
 		RE::FormID                            g_openLastSpeaker{ 0 };
 		RE::FormID                            g_openLastInfo{ 0 };
 		std::atomic<bool>                     g_dialogueOpen{ false };
 
-		bool Claim(RE::FormID a_speaker, RE::FormID a_info)
+		std::uint64_t LineKey(RE::FormID a_speaker, RE::FormID a_info)
+		{
+			return (static_cast<std::uint64_t>(a_speaker) << 32) | a_info;
+		}
+
+		bool ClaimCurrent(RE::FormID a_speaker, RE::FormID a_info)
 		{
 			std::scoped_lock l(g_claimLock);
-			const std::uint64_t key = (static_cast<std::uint64_t>(a_speaker) << 32) | a_info;
-			return g_claimedInConvo.insert(key).second;
+			const auto key = LineKey(a_speaker, a_info);
+			if (key == g_lastFiredKey) return false;
+			g_lastFiredKey = key;
+			g_claimedInConvo.insert(key);
+			return true;
+		}
+
+		bool ClaimLast(RE::FormID a_speaker, RE::FormID a_info)
+		{
+			std::scoped_lock l(g_claimLock);
+			const auto key = LineKey(a_speaker, a_info);
+			if (!g_claimedInConvo.insert(key).second) return false;
+			g_lastFiredKey = key;
+			return true;
 		}
 
 		// Game thread only: inspect MenuTopicManager for this mod's dialogue lines.
@@ -38,18 +59,19 @@ namespace MM::Events
 				auto* ui = RE::UI::GetSingleton();
 				if (!ui || !ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME)) return;
 			}
-			auto check = [](RE::TESObjectREFR* a_ref, RE::TESTopicInfo* a_info) -> bool {
+			auto check = [](RE::TESObjectREFR* a_ref, RE::TESTopicInfo* a_info, bool a_isLast) -> bool {
 				if (!a_info || !Forms::IsOwnForm(a_info->GetFormID())) return false;
 				auto* speaker = a_ref ? a_ref->As<RE::Actor>() : nullptr;
 				if (!speaker) return false;
 				const auto ref = speaker->GetFormID();
 				const auto id = a_info->GetFormID();
-				if (!Claim(ref, id)) return true;
+				const bool claimed = a_isLast ? ClaimLast(ref, id) : ClaimCurrent(ref, id);
+				if (!claimed) return true;
 				Courtship::Get().OnInfo(speaker, Forms::LocalID(id));
 				return true;
 			};
 			auto curSp = mtm->speaker.get();
-			check(curSp.get(), mtm->currentTopicInfo);
+			check(curSp.get(), mtm->currentTopicInfo, false);
 
 			auto lastSp = mtm->lastSpeaker.get();
 			const RE::FormID lastSpID = lastSp ? lastSp->GetFormID() : 0;
@@ -64,7 +86,7 @@ namespace MM::Events
 				}
 			}
 			if (lastChanged) {
-				check(lastSp.get(), mtm->lastTopicInfo);
+				check(lastSp.get(), mtm->lastTopicInfo, true);
 			}
 		}
 
@@ -87,6 +109,7 @@ namespace MM::Events
 							g_openLastSpeaker = openSp;
 							g_openLastInfo = openInfo;
 							g_claimedInConvo.clear();
+							g_lastFiredKey = 0;
 						}
 						g_dialogueOpen.store(true, std::memory_order_relaxed);
 					} else {
@@ -194,6 +217,7 @@ namespace MM::Events
 	{
 		std::scoped_lock l(g_claimLock);
 		g_claimedInConvo.clear();
+		g_lastFiredKey = 0;
 		g_openLastSpeaker = 0;
 		g_openLastInfo = 0;
 		g_dialogueOpen.store(false, std::memory_order_relaxed);
