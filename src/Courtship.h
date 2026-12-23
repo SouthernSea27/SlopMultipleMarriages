@@ -119,6 +119,7 @@ namespace MM
 		std::size_t             venueRealSeats_{ 0 };
 		std::unordered_map<RE::FormID, RE::NiPoint3> guestLastPos_;
 		std::unordered_map<RE::FormID, int>          guestStuckTicks_;
+		std::unordered_set<RE::FormID>               groundFallbackGuests_;
 		CourtshipStatus         cachedStatus_{};
 	};
 }

@@ -532,7 +532,8 @@ namespace MM
 		if (Config().guestMaxCount > 0 || !Config().guestLimitToSeats || guests_.empty()) return;
 		std::array<RE::TESObjectREFR*, 6> m{};
 		if (!ResolveVenue(venue_, m)) return;
-		const auto seats = Guests::CountReachableFreeSeats(m[3], m[4], kGuestSitRadius, guests_);
+		const bool ignoreOccupied = stage_ == Stage::kArranged;
+		const auto seats = Guests::CountReachableFreeSeats(m[3], m[4], kGuestSitRadius, guests_, ignoreOccupied);
 		if (!seats) {
 			logger::info("Seat limit: venue not loaded yet, checked again on the wedding day");
 			return;
@@ -804,7 +805,14 @@ namespace MM
 		teleported_ = false;
 		guestLastPos_.clear();
 		guestStuckTicks_.clear();
-		CleanupGroundMarkers(false);
+		groundFallbackGuests_.clear();
+		const bool reusingMarkers = !groundMarkers_.empty();
+		if (reusingMarkers) {
+			groundMarkersPlaced_ = true;
+			logger::info("Reusing {} existing ground-sit marker(s) from previous gathering", groundMarkers_.size());
+		} else {
+			CleanupGroundMarkers(false);
+		}
 		QuestStage(Forms::Stage::Day);
 		ApplySeatLimit();
 		std::array<RE::TESObjectREFR*, 6> m{};
@@ -820,7 +828,7 @@ namespace MM
 			}
 			// If the venue has no reachable free chairs at all, place ground-sit markers immediately.
 			// Otherwise wait a few seconds during gathering so real seats are filled first.
-			if (venueRealSeats_ == 0 && !guests_.empty()) {
+			if (!reusingMarkers && venueRealSeats_ == 0 && !guests_.empty()) {
 				PlaceGroundSitMarkers(m, guests_.size() + 2);
 				for (auto id : guests_) Native::EvaluateSoon(id);
 			}
@@ -1044,10 +1052,11 @@ namespace MM
 							}
 						}
 					}
-				} else if (!groundMarkersPlaced_ && waited_ >= 15.0f) {
-					// Fallback only for arrived guests who have stood still unseated across 2+ checks (~10 s).
+				} else if (waited_ >= 15.0f && static_cast<int>(waited_) % 5 == 0 && groundMarkers_.size() < guests_.size()) {
+					// Fallback for any arrived guests who stand still unseated across 2+ checks (~10 s), once per guest.
 					std::vector<RE::Actor*> stuckUnseated;
 					for (auto id : guests_) {
+						if (groundFallbackGuests_.contains(id)) continue;
 						auto* g = Ref(id);
 						if (!g || !g->Is3DLoaded() || std::min(Dist(g, m[3]), Dist(g, m[4])) >= kGuestArrived) continue;
 						auto* st = g->AsActorState();
@@ -1057,8 +1066,12 @@ namespace MM
 						}
 					}
 					if (!stuckUnseated.empty()) {
-						PlaceGroundSitMarkers(m, stuckUnseated.size());
-						for (auto* g : stuckUnseated) g->EvaluatePackage(true, false);
+						const auto targetCount = std::min(guests_.size(), groundMarkers_.size() + stuckUnseated.size());
+						PlaceGroundSitMarkers(m, targetCount);
+						for (auto* g : stuckUnseated) {
+							groundFallbackGuests_.insert(g->GetFormID());
+							g->EvaluatePackage(true, false);
+						}
 					}
 				}
 				auto* lover = Fiance();
@@ -1364,6 +1377,7 @@ namespace MM
 		pendingCleanupMarkers_.clear();
 		guestLastPos_.clear();
 		guestStuckTicks_.clear();
+		groundFallbackGuests_.clear();
 		waited_ = 0.0f;
 		arrived_ = 0;
 		ceremonyTime_ = 0.0f;

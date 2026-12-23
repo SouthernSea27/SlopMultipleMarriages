@@ -38,12 +38,12 @@ namespace MM::Events
 			return true;
 		}
 
-		bool ClaimLast(RE::FormID a_speaker, RE::FormID a_info)
+		bool ClaimLast(RE::FormID a_speaker, RE::FormID a_info, bool a_hasOtherCurrent)
 		{
 			std::scoped_lock l(g_claimLock);
 			const auto key = LineKey(a_speaker, a_info);
 			if (!g_claimedInConvo.insert(key).second) return false;
-			g_lastFiredKey = key;
+			if (!a_hasOtherCurrent) g_lastFiredKey = key;
 			return true;
 		}
 
@@ -59,19 +59,21 @@ namespace MM::Events
 				auto* ui = RE::UI::GetSingleton();
 				if (!ui || !ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME)) return;
 			}
-			auto check = [](RE::TESObjectREFR* a_ref, RE::TESTopicInfo* a_info, bool a_isLast) -> bool {
+			auto check = [](RE::TESObjectREFR* a_ref, RE::TESTopicInfo* a_info, bool a_isLast, bool a_hasOtherCurrent) -> bool {
 				if (!a_info || !Forms::IsOwnForm(a_info->GetFormID())) return false;
 				auto* speaker = a_ref ? a_ref->As<RE::Actor>() : nullptr;
 				if (!speaker) return false;
 				const auto ref = speaker->GetFormID();
 				const auto id = a_info->GetFormID();
-				const bool claimed = a_isLast ? ClaimLast(ref, id) : ClaimCurrent(ref, id);
+				const bool claimed = a_isLast ? ClaimLast(ref, id, a_hasOtherCurrent) : ClaimCurrent(ref, id);
 				if (!claimed) return true;
 				Courtship::Get().OnInfo(speaker, Forms::LocalID(id));
 				return true;
 			};
 			auto curSp = mtm->speaker.get();
-			check(curSp.get(), mtm->currentTopicInfo, false);
+			const RE::FormID curSpID = curSp ? curSp->GetFormID() : 0;
+			const RE::FormID curInfoID = mtm->currentTopicInfo ? mtm->currentTopicInfo->GetFormID() : 0;
+			check(curSp.get(), mtm->currentTopicInfo, false, false);
 
 			auto lastSp = mtm->lastSpeaker.get();
 			const RE::FormID lastSpID = lastSp ? lastSp->GetFormID() : 0;
@@ -86,7 +88,8 @@ namespace MM::Events
 				}
 			}
 			if (lastChanged) {
-				check(lastSp.get(), mtm->lastTopicInfo, true);
+				const bool hasOtherCurrent = curInfoID != 0 && LineKey(curSpID, curInfoID) != LineKey(lastSpID, lastInfoID);
+				check(lastSp.get(), mtm->lastTopicInfo, true, hasOtherCurrent);
 			}
 		}
 

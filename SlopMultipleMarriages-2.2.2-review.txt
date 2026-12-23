@@ -1,0 +1,65 @@
+Slop Multiple Marriages 2.2.2 - review
+Compared against 2.2.1 (release source zips). Review only: no code was changed.
+Date: 2026-12-23
+"Confirmed" = traced in the code or files. "Hypothesis" = depends on engine behaviour, needs the game. Nothing was run in game.
+
+BUILD / PACKAGE  (confirmed)
+- Build finished; warnings only from SKSEMenuFramework.h. 815 voice files, 0 lines without voice.
+- Build zip, separate source zip and PDB present, versioned; earlier versions not overwritten. DLL reports 2.2.2.
+- Changed: Courtship.cpp/.h, Events.cpp, README, version.txt. ESP and INI unchanged, and they match the source zip.
+
+STATUS OF THE 2.2.1 FINDINGS
+A. Cleanup could delete an unrelated object .... FIXED. The base object is checked in both places; a wrong ID is dropped + logged.
+B. Floor seats at normal weddings .............. FIXED. Placed only for real overflow, or after 15 s for guests who stood still
+                                                 for about 10 s.
+C. Going back to an earlier home ignored ....... FIXED. Solitude -> Whiterun -> Solitude now ends on Solitude.
+D. Save during the 3.5 s delay ................. FIXED. Waiting markers are saved and cleaned up on load.
+E. Guests not released first ................... Walk-out FIXED (re-evaluated after the quest stops, markers deleted 3.5 s later).
+                                                 Put-off: moved to the next gathering, see 1.
+F. Seat limit counted differently .............. FIXED. Same count as the ground markers. Side effect: see 2.
+
+NEW FINDINGS (all low)
+
+1. LOW - After a put-off, the floor seats are deleted under guests when you come back
+   Courtship.cpp, PutOff / BeginGathering.
+   Confirmed: PutOff now keeps the markers, but BeginGathering deletes them at once when the player is within 2500 units, so it can
+   be visible. New ones come immediately (no chairs) or after 5 s. If the venue has some chairs, only guests who are NOT sitting
+   are re-evaluated, so a guest whose marker was removed gets no nudge.
+   Hypothesis: that guest keeps sitting in the air for a while.
+   Suggest: if the markers are still there for the same venue, keep using them instead of deleting and placing again.
+
+2. LOW - A seat that is taken for a moment can cost a guest the invitation
+   Courtship.cpp, ApplySeatLimit (default settings).
+   Confirmed: the limit now skips seats used by other NPCs, and it also runs when you arrange the wedding. Arranging it inside the
+   Temple while visitors are sitting there removes guests for good, although the seats may be free on the day.
+   Suggest: ignore occupancy when arranging, or apply the limit only on the wedding day.
+
+3. LOW - One rare way to handle a line twice is left
+   Events.cpp, ClaimLast.
+   Confirmed: if line A was missed by the 50 ms poll and is picked up as the "previous line" while B is playing, the last-fired
+   line becomes A. The next poll then handles B a second time. Gold, meal, donation, engagement and vows have their own guards, so
+   at worst a repeated message.
+   Suggest: in ClaimLast, leave g_lastFiredKey alone while another line is the current one.
+
+4. LOW - The floor-seat fallback works once per gathering
+   Courtship.cpp, Update.
+   Confirmed: after the first guests get floor seats, guests who get stuck later don't. They stay standing; nothing breaks.
+
+CHECKED, FINE
+- Save format still v4; saves from 2.1.1, 2.2.0 and 2.2.1 load.
+- Delayed timers do nothing after another save is loaded.
+- Markers can't be lost between the three lists (placed, waiting, not found).
+
+VERDICT
+Clean: no medium or high findings left. Ready for in-game testing. 1-4 can wait for the next build. More code reading won't answer
+the open questions below; the game will.
+
+TEST IN GAME
+1) Do guests use the ground markers at all? (main unknown) Outdoor venue without chairs, MaxGuests=10.
+   Log: "Placed N ground-sit marker(s)".
+2) Default settings, Temple: guests sit on benches, no floor seats. Compare the number of guests with the log line
+   "Reachable free seats within 700 of guest sides".
+3) Say no at the vows with guests on the ground: they stand up before the seats go.
+4) Leave during a gathering with guests on the ground, come back: do they sit normally? (1)
+5) Solitude -> Whiterun -> Solitude in one conversation: Spouses tab shows Solitude.
+6) Save and load during a gathering: no leftover floor seats.
