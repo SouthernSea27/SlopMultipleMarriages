@@ -83,7 +83,7 @@ namespace MM
 				{ "Guests", "FactionMembersEach", &s.guestFactionEach, "0-10 per faction" },
 				{ "Guests", "JarlsAndStewards", &s.guestJarls, "of holds where you are thane" },
 				{ "Guests", "LimitToSeats", &s.guestLimitToSeats, "only as many guests as the venue has seats (in invitation order)" },
-				{ "Guests", "MaxGuests", &s.guestMaxCount, "0 = no cap; when > 0, overrides all other guest count limits including LimitToSeats (0-46)" },
+				{ "Guests", "MaxGuests", &s.guestMaxCount, "0 = no cap; when > 0, overrides LimitToSeats and caps total guests across enabled groups (0-46)" },
 				{ "Guests", "WaitSeconds", &s.guestWaitSeconds, "wedding day: the ceremony starts when every guest has arrived, or after this many seconds (10-900)" },
 				{ "Homes", "OnlyOwnedHouses", &s.onlyOwnedHouses, "hide houses whose key you don't carry" },
 				{ "Divorce", "RelationshipRank", &s.divorceRelationshipRank, "0 = Acquaintance" },

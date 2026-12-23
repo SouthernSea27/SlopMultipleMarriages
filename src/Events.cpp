@@ -12,10 +12,9 @@ namespace MM::Events
 	{
 		void Task(std::function<void()> a_fn) { SKSE::GetTaskInterface()->AddTask(std::move(a_fn)); }
 
-		// One action per spoken line, whichever path sees it first (event sink or dialogue poller).
+		// One action per spoken line in a conversation, whichever path sees it first.
 		std::mutex                            g_claimLock;
-		std::pair<RE::FormID, RE::FormID>     g_lastClaim{ 0, 0 };
-		std::chrono::steady_clock::time_point g_lastClaimTime{};
+		std::unordered_set<std::uint64_t>     g_claimedInConvo;
 		RE::FormID                            g_openLastSpeaker{ 0 };
 		RE::FormID                            g_openLastInfo{ 0 };
 		std::atomic<bool>                     g_dialogueOpen{ false };
@@ -23,11 +22,8 @@ namespace MM::Events
 		bool Claim(RE::FormID a_speaker, RE::FormID a_info)
 		{
 			std::scoped_lock l(g_claimLock);
-			const auto now = std::chrono::steady_clock::now();
-			if (g_lastClaim == std::pair{ a_speaker, a_info } && now - g_lastClaimTime < 10s) return false;
-			g_lastClaim = { a_speaker, a_info };
-			g_lastClaimTime = now;
-			return true;
+			const std::uint64_t key = (static_cast<std::uint64_t>(a_speaker) << 32) | a_info;
+			return g_claimedInConvo.insert(key).second;
 		}
 
 		// Game thread only: inspect MenuTopicManager for this mod's dialogue lines.
@@ -90,8 +86,7 @@ namespace MM::Events
 							std::scoped_lock l(g_claimLock);
 							g_openLastSpeaker = openSp;
 							g_openLastInfo = openInfo;
-							g_lastClaim = { 0, 0 };
-							g_lastClaimTime = {};
+							g_claimedInConvo.clear();
 						}
 						g_dialogueOpen.store(true, std::memory_order_relaxed);
 					} else {
@@ -198,8 +193,7 @@ namespace MM::Events
 	void ResetClaims()
 	{
 		std::scoped_lock l(g_claimLock);
-		g_lastClaim = { 0, 0 };
-		g_lastClaimTime = {};
+		g_claimedInConvo.clear();
 		g_openLastSpeaker = 0;
 		g_openLastInfo = 0;
 		g_dialogueOpen.store(false, std::memory_order_relaxed);

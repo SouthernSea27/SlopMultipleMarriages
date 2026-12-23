@@ -22,6 +22,8 @@ namespace MM
 		constexpr float kInPlace = 350.0f;            // fiancé / officiant at their marker
 		constexpr float kGuestArrived = 800.0f;       // guest near their side of the venue
 		constexpr float kSeatRadius = 1500.0f;
+		constexpr float kGuestSitRadius = 700.0f;     // matches SMMGuestSitA/B package radius
+		constexpr float kMaxGroundHeightDelta = 40.0f;
 		constexpr std::size_t kMaxGuests = 6 + Forms::Alias::GuestCount;
 
 		RE::Actor* Ref(RE::FormID a_id) { return a_id ? RE::TESForm::LookupByID<RE::Actor>(a_id) : nullptr; }
@@ -242,8 +244,10 @@ namespace MM
 		waited_ = 0.0f;
 		arrived_ = 0;
 		teleported_ = false;
-		CleanupGroundMarkers();
+		CleanupGroundMarkers(false);
+		RetryPendingGroundCleanup();
 		venueRealSeats_ = 0;
+		guestLastPos_.clear();
 		if (stage_ != Stage::kNone && Fiance() && f.weddingQuest && !Running(f.weddingQuest)) {
 			// engagement from an older version (or the quest was stopped): rebuild it
 			logger::info("Engagement found but the wedding quest isn't running: starting it again");
@@ -569,16 +573,55 @@ namespace MM
 		logger::info("Seat limit: {} seat(s) (cap {}), {} guest(s) sent home", *seats, cap, dropped);
 	}
 
-	void Courtship::CleanupGroundMarkers()
+	void Courtship::DeleteGroundMarkersNow(const std::vector<RE::FormID>& a_ids)
 	{
-		for (auto id : groundMarkers_) {
+		std::scoped_lock l(lock_);
+		for (auto id : a_ids) {
 			if (auto* r = RE::TESForm::LookupByID<RE::TESObjectREFR>(id)) {
 				r->Disable();
 				r->SetDelete(true);
+			} else if (std::ranges::find(pendingCleanupMarkers_, id) == pendingCleanupMarkers_.end()) {
+				pendingCleanupMarkers_.push_back(id);
+				logger::warn("Ground-sit marker {:08X} not found during cleanup; will retry later", id);
 			}
 		}
-		groundMarkers_.clear();
+	}
+
+	void Courtship::RetryPendingGroundCleanup()
+	{
+		if (pendingCleanupMarkers_.empty()) return;
+		std::vector<RE::FormID> remaining;
+		std::size_t deleted = 0;
+		for (auto id : pendingCleanupMarkers_) {
+			if (auto* r = RE::TESForm::LookupByID<RE::TESObjectREFR>(id)) {
+				r->Disable();
+				r->SetDelete(true);
+				++deleted;
+			} else {
+				remaining.push_back(id);
+			}
+		}
+		pendingCleanupMarkers_ = std::move(remaining);
+		if (deleted > 0) {
+			logger::info("Cleaned up {} deferred ground-sit marker(s) ({} still pending)", deleted, pendingCleanupMarkers_.size());
+		}
+	}
+
+	void Courtship::CleanupGroundMarkers(bool a_defer)
+	{
+		std::scoped_lock l(lock_);
 		groundMarkersPlaced_ = false;
+		if (groundMarkers_.empty()) return;
+		auto toDelete = std::move(groundMarkers_);
+		groundMarkers_.clear();
+		if (a_defer) {
+			// Give seated guests a moment to stand up after their sit packages end before deleting the markers.
+			Later(3500ms, [toDelete = std::move(toDelete)]() {
+				Courtship::Get().DeleteGroundMarkersNow(toDelete);
+			});
+		} else {
+			DeleteGroundMarkersNow(toDelete);
+		}
 	}
 
 	void Courtship::PlaceGroundSitMarkers(const std::array<RE::TESObjectREFR*, 6>& a_m, std::size_t a_count)
@@ -622,6 +665,7 @@ namespace MM
 
 		auto trySpot = [&](const RE::NiPoint3& origin, const RE::NiPoint3& desired) -> bool {
 			const RE::NiPoint3 pos = SnapToGround(cell, origin, desired);
+			if (std::abs(pos.z - origin.z) > kMaxGroundHeightDelta) return false;
 			if (dist2D(pos, origin) > 620.0f) return false;
 			for (auto& kc : keepClear) {
 				if (dist2D(pos, kc) < 130.0f) return false;
@@ -632,7 +676,7 @@ namespace MM
 			for (auto& pp : placed) {
 				if (dist2D(pos, pp) < 85.0f) return false;
 			}
-			auto ref = a_m[0]->PlaceObjectAtMe(marker, false);
+			auto ref = a_m[0]->PlaceObjectAtMe(marker, true);
 			if (!ref) return false;
 			const float facing = std::atan2(center.x - pos.x, center.y - pos.y);
 			ref->data.angle = RE::NiPoint3{ 0.0f, 0.0f, facing };
@@ -665,29 +709,49 @@ namespace MM
 	{
 		auto* cell = a_m[0] ? a_m[0]->GetParentCell() : nullptr;
 		if (!cell || !cell->IsAttached()) return;
-		std::vector<RE::Actor*> standing;
+		std::vector<RE::Actor*> arrived;
+		std::vector<RE::Actor*> stuckStanding;
 		for (auto id : guests_) {
 			auto* g = Ref(id);
 			if (!g || !g->Is3DLoaded() || g->IsDead()) continue;
 			if (std::min(Dist(g, a_m[3]), Dist(g, a_m[4])) >= kGuestArrived) continue;
+			arrived.push_back(g);
 			auto* st = g->AsActorState();
-			if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) continue;
-			standing.push_back(g);
-		}
-		for (std::size_t i = 0; i < standing.size(); ++i) {
-			for (std::size_t j = i + 1; j < standing.size(); ++j) {
-				const auto pi = standing[i]->GetPosition();
-				const auto pj = standing[j]->GetPosition();
-				const float dx = pj.x - pi.x;
-				const float dy = pj.y - pi.y;
-				const float d = std::hypot(dx, dy);
-				if (d >= 65.0f) continue;
-				const float angle = d > 1.0f ? std::atan2(dy, dx) : (static_cast<float>(j) * 1.1f);
-				const RE::NiPoint3 nudged{ pj.x + std::cos(angle) * 75.0f, pj.y + std::sin(angle) * 75.0f, pj.z };
-				const RE::NiPoint3 snapped = SnapToGround(cell, pj, nudged);
-				standing[j]->SetPosition(snapped, true);
+			if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) {
+				guestLastPos_.erase(id);
+				continue;
 			}
-			standing[i]->EvaluatePackage(true, false);
+			const auto curPos = g->GetPosition();
+			auto it = guestLastPos_.find(id);
+			if (it != guestLastPos_.end() && curPos.GetDistance(it->second) < 15.0f) {
+				stuckStanding.push_back(g);
+			}
+			guestLastPos_[id] = curPos;
+		}
+		for (std::size_t i = 0; i < stuckStanding.size(); ++i) {
+			auto* g = stuckStanding[i];
+			const auto pg = g->GetPosition();
+			RE::Actor* blocker = nullptr;
+			float bestDist = 65.0f;
+			for (auto* other : arrived) {
+				if (other == g) continue;
+				const float d = std::hypot(pg.x - other->GetPosition().x, pg.y - other->GetPosition().y);
+				if (d < bestDist) {
+					bestDist = d;
+					blocker = other;
+				}
+			}
+			if (!blocker) continue;
+			const auto pb = blocker->GetPosition();
+			const float dx = pg.x - pb.x;
+			const float dy = pg.y - pb.y;
+			const float angle = bestDist > 1.0f ? std::atan2(dy, dx) : (static_cast<float>(i) * 1.1f);
+			const RE::NiPoint3 nudged{ pg.x + std::cos(angle) * 75.0f, pg.y + std::sin(angle) * 75.0f, pg.z };
+			const RE::NiPoint3 snapped = SnapToGround(cell, pg, nudged);
+			if (std::abs(snapped.z - pg.z) > kMaxGroundHeightDelta) continue;
+			g->SetPosition(snapped, true);
+			guestLastPos_[g->GetFormID()] = snapped;
+			g->EvaluatePackage(true, false);
 		}
 	}
 
@@ -699,13 +763,14 @@ namespace MM
 		waited_ = 0.0f;
 		arrived_ = 0;
 		teleported_ = false;
-		CleanupGroundMarkers();
+		guestLastPos_.clear();
+		CleanupGroundMarkers(false);
 		QuestStage(Forms::Stage::Day);
 		ApplySeatLimit();
 		std::array<RE::TESObjectREFR*, 6> m{};
 		venueRealSeats_ = 0;
 		if (ResolveVenue(venue_, m)) {
-			if (auto seats = Guests::CountSeatsNear(m[0], kSeatRadius)) {
+			if (auto seats = Guests::CountReachableFreeSeats(m[3], m[4], kGuestSitRadius, guests_)) {
 				venueRealSeats_ = *seats;
 				if (venue_ == 0) {
 					for (auto id : guests_) {
@@ -713,7 +778,7 @@ namespace MM
 					}
 				}
 			}
-			// If the venue has no real chairs at all, place ground-sit markers immediately.
+			// If the venue has no reachable free chairs at all, place ground-sit markers immediately.
 			// Otherwise wait a few seconds during gathering so real seats are filled first.
 			if (venueRealSeats_ == 0 && !guests_.empty()) {
 				PlaceGroundSitMarkers(m, guests_.size() + 2);
@@ -736,8 +801,10 @@ namespace MM
 	void Courtship::PutOff(const char* a_why)
 	{
 		Scene("Stop");
-		CleanupGroundMarkers();
 		QuestStage(Forms::Stage::Arranged);
+		for (auto id : guests_) Native::EvaluateSoon(id);
+		CleanupGroundMarkers(true);
+		guestLastPos_.clear();
 		stage_ = Stage::kArranged;
 		waited_ = 0.0f;
 		teleported_ = false;
@@ -791,18 +858,21 @@ namespace MM
 		}
 		SetRelationshipRank(lover, 0);
 		Notify(fmt::format("You walked out on your wedding with {}.", lover->GetDisplayFullName()));
+		for (auto id : guests_) Native::EvaluateSoon(id);
 		ReleaseGuests();
-		CleanupGroundMarkers();
+		guestLastPos_.clear();
 		fiance_ = 0;
 		stage_ = Stage::kNone;
 		permission_ = false;
 		officiant_ = 0;
 		SyncGlobals();
-		// Let the last line finish, then end the scene and the quest (never call CompleteQuest on a repeatable quest).
+		// Let the last line finish, then end the scene and the quest (never call CompleteQuest on a repeatable quest),
+		// and remove ground markers after guests stand up.
 		Later(6000ms, []() {
 			Scene("Stop");
 			QuestStage(Forms::Stage::Done);
 			Later(1000ms, []() { StopWeddingQuest(); });
+			Courtship::Get().CleanupGroundMarkers(true);
 		});
 	}
 
@@ -824,8 +894,10 @@ namespace MM
 			if (stage_ != Stage::kReception) return;
 			Scene("Stop");
 			QuestStage(Forms::Stage::Done);
+			for (auto id : guests_) Native::EvaluateSoon(id);
 			ReleaseGuests();
-			CleanupGroundMarkers();
+			CleanupGroundMarkers(true);
+			guestLastPos_.clear();
 			sp = receptionSpouse_;
 			receptionSpouse_ = 0;
 			officiant_ = 0;
@@ -846,9 +918,11 @@ namespace MM
 		if (stage_ >= Stage::kGathering) Scene("Stop");
 		if (a) SetRank(a, Forms::Get().fianceFaction, -1);
 		if (a_notify && a) Notify(fmt::format("Your engagement to {} is called off.", a->GetDisplayFullName()));
+		for (auto id : guests_) Native::EvaluateSoon(id);
 		ReleaseGuests();
-		CleanupGroundMarkers();
 		StopWeddingQuest();
+		CleanupGroundMarkers(true);
+		guestLastPos_.clear();
 		fiance_ = 0;
 		stage_ = Stage::kNone;
 		SyncGlobals();
@@ -876,6 +950,7 @@ namespace MM
 			}
 		}
 		SyncGlobals();
+		RetryPendingGroundCleanup();
 		if (!player || stage_ < Stage::kArranged) return;
 
 		std::array<RE::TESObjectREFR*, 6> m{};
@@ -906,13 +981,24 @@ namespace MM
 					break;
 				}
 				waited_ += 1.0f;
-				if (!groundMarkersPlaced_ && waited_ >= 5.0f && guests_.size() > venueRealSeats_) {
-					PlaceGroundSitMarkers(m, (guests_.size() - venueRealSeats_) + 2);
+				if (!groundMarkersPlaced_ && waited_ >= 5.0f) {
+					std::size_t unseatedArrived = 0;
 					for (auto id : guests_) {
-						if (auto* g = Ref(id); g && g->Is3DLoaded()) {
+						if (auto* g = Ref(id); g && g->Is3DLoaded() && std::min(Dist(g, m[3]), Dist(g, m[4])) < kGuestArrived) {
 							auto* st = g->AsActorState();
-							if (!st || st->GetSitSleepState() == RE::SIT_SLEEP_STATE::kNormal) {
-								g->EvaluatePackage(true, false);
+							if (!st || st->GetSitSleepState() == RE::SIT_SLEEP_STATE::kNormal) ++unseatedArrived;
+						}
+					}
+					const std::size_t overflow = guests_.size() > venueRealSeats_ ? (guests_.size() - venueRealSeats_) : 0;
+					const std::size_t needed = std::min(guests_.size(), std::max(overflow, unseatedArrived));
+					if (needed > 0) {
+						PlaceGroundSitMarkers(m, needed + 2);
+						for (auto id : guests_) {
+							if (auto* g = Ref(id); g && g->Is3DLoaded()) {
+								auto* st = g->AsActorState();
+								if (!st || st->GetSitSleepState() == RE::SIT_SLEEP_STATE::kNormal) {
+									g->EvaluatePackage(true, false);
+								}
 							}
 						}
 					}
@@ -1126,8 +1212,10 @@ namespace MM
 			WriteString(a_intfc, i < guestNames_.size() ? guestNames_[i].first : std::string());
 			WriteString(a_intfc, i < guestNames_.size() ? guestNames_[i].second : std::string());
 		}
-		a_intfc->WriteRecordData(static_cast<std::uint32_t>(groundMarkers_.size()));
+		const auto totalMarkers = groundMarkers_.size() + pendingCleanupMarkers_.size();
+		a_intfc->WriteRecordData(static_cast<std::uint32_t>(totalMarkers));
 		for (auto id : groundMarkers_) a_intfc->WriteRecordData(id);
+		for (auto id : pendingCleanupMarkers_) a_intfc->WriteRecordData(id);
 	}
 
 	void Courtship::Load(SKSE::SerializationInterface* a_intfc, std::uint32_t a_version)
@@ -1216,6 +1304,8 @@ namespace MM
 		guestSlots_.clear();
 		guestNames_.clear();
 		groundMarkers_.clear();
+		pendingCleanupMarkers_.clear();
+		guestLastPos_.clear();
 		waited_ = 0.0f;
 		arrived_ = 0;
 		ceremonyTime_ = 0.0f;

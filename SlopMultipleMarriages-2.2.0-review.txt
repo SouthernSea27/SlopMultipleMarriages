@@ -1,0 +1,94 @@
+Slop Multiple Marriages 2.2.0 - review
+Compared against 2.1.1 (release source zips). Review only: no code was changed.
+Date: 2026-12-23
+"Confirmed" = traced in the code or files. "Hypothesis" = depends on engine behaviour, needs the game. Nothing was run in game.
+
+BUILD / PACKAGE  (confirmed)
+- Build finished; warnings only from SKSEMenuFramework.h. 815 voice files, 0 lines without voice.
+- Build zip, separate source zip and PDB present, versioned. ESP and INI in the build match the source zip. DLL reports 2.2.0.
+- ESP: 319 records, 0 size mismatches. Only change: guest package radii (sit 450 -> 700, stand 220 -> 450).
+- Form IDs checked against the Mutagen Skyrim SE list: SitCrossLeggedMarker 0C4EFD, MarriageBondofMatrimony 0C5809. Both correct.
+
+WHAT CHANGED
+MaxGuests slider/INI, sit-on-the-ground markers for guests without a seat, un-jamming of standing guests, Bonds of Matrimony
+at the wedding, meal notification, dialogue poller also checks the previous line on every poll, co-save record v3 -> v4.
+
+FINDINGS
+
+1. MEDIUM - Un-jamming can put guests in bad spots, and runs on people who are still walking
+   Courtship.cpp, SpreadJammedGuests / Update (every 5 s while gathering).
+   Confirmed:
+   - Any two unseated guests within 65 units are treated as jammed, including two who are simply walking in together
+     (within 800 of their side). One is moved 75 units instantly, in view of the player.
+   - The new position has no height check. SnapToGround accepts the first hit from 180 above to 400 below, so a pew, a table
+     or a drop beside the venue is a valid result.
+   - EvaluatePackage runs on EVERY unseated guest each time, jammed or not.
+   Hypothesis: the repeated evaluation can restart guests on their way to a seat. If the ray also hits characters, a guest can
+   land on someone's head.
+   Suggest: only act on guests who haven't moved since the previous check; reject a spot more than ~40 units above/below the
+   guest; evaluate only the guest that was moved.
+
+2. MEDIUM - Seats are counted that guests can't use, so some overflow guests still stand
+   Courtship.cpp, BeginGathering / Update; Guests.cpp, FindSeatsNear.
+   Confirmed: seats count within 1500 of the venue centre (in the Temple: the whole cell), but guests only look for a seat
+   within 700 of their own side marker. Ground markers = guests - counted seats + 2. Example: 20 guests, 15 counted seats, 5 of
+   them in reach -> 7 markers, so 12 places for 20 guests, 8 standing. Seats already used by other NPCs are counted too.
+   Suggest: for the ground markers, count only free seats within 700 of side A or side B.
+
+3. MEDIUM - Ground markers are deleted while guests may be sitting on them
+   Courtship.cpp, FinishCeremony(false), PutOff, EndReception, ClearEngagement.
+   Confirmed: the markers are disabled and deleted at once, and no guest is told to get up first. Walking out at the vows is the
+   visible case: the player is standing there, and the quest (with the sit packages) only stops about 7 s later.
+   Hypothesis: guests can stay stuck in the sitting pose or snap upright.
+   Suggest: end the guest packages and re-evaluate the guests first, delete the markers a few seconds later.
+
+4. LOW/MEDIUM - Ground markers could be left behind in the save
+   Courtship.cpp, PlaceGroundSitMarkers / CleanupGroundMarkers.
+   Confirmed: they are created non-persistent (PlaceObjectAtMe(marker, false); the venue markers use true). Cleanup skips any
+   marker it can't look up, then clears the whole list, so a skipped one is never retried or logged.
+   Hypothesis: after leaving by fast travel the cell may already be unloaded, the lookup fails, and an invisible seat stays there.
+   Suggest: create them persistent, and keep + log the IDs that couldn't be found.
+
+5. LOW - The same line can be handled twice
+   Events.cpp, PollDialogue.
+   Confirmed: Claim() remembers only one line. If line B starts and the game then reports A as the previous line, A is accepted
+   again. Whether the game reports it at that moment is a hypothesis.
+   Effect is small: gold, meal, donation, engagement and vows all have their own guards. What is left is a repeated "will live at"
+   message (house-move lines don't end the conversation) and a false "meal not added" warning in the log.
+   Suggest: remember all lines handled in the current conversation instead of only the last one.
+
+6. LOW - MaxGuests text promises more than it does
+   Config.cpp, INI, UI.cpp.
+   Confirmed: it says it overrides ALL other guest count limits, but only LimitToSeats is bypassed. "Friends from each side" and
+   "Members from each faction" still apply. 46 is also only reachable with 3+ guests on the fiance's side: there are 40 general
+   slots + 3 per side, and the rest is dropped silently.
+   Suggest: "overrides the seat limit", or really bypass the other two if that was the intent.
+
+7. LOW - Ground spots have no height check either
+   Courtship.cpp, trySpot. Same cause as 1: a marker can end up on a pew or table, or below a ledge where nobody can reach it.
+
+8. LOW - README is behind
+   The title says 2.1.1; MaxGuests, ground sitting and the Bonds of Matrimony aren't mentioned.
+
+CHECKED, FINE
+- Old saves load: v3 records are still read, v4 only adds the marker list.
+  Note: going back to 2.1.1 with a 2.2.0 save drops the engagement, marked venues and paid permission (2.1.1 ignores v4).
+- A save made during gathering or the reception cleans the markers up on load.
+- With "Invite guests" off, the extra groups (spouses, family, ...) now work on their own, as the UI already showed.
+- Temporary markers aren't counted as real seats. Officiant, couple and player spots are kept clear.
+- The SFF home logic from 2.1.1 is untouched.
+
+VERDICT
+No crash or save-breaking bug found by reading. Fix 1-3 before relying on large guest lists. With default settings (MaxGuests=0,
+LimitToSeats=1) ground markers only appear at venues with no seats, but the un-jamming (1) runs at every wedding.
+
+TEST IN GAME
+1) Main unknown: do guests use the ground markers at all? The stand package has "Allow Special Furniture" off, so it depends on
+   the vanilla sit package accepting this marker. Outdoor venue without chairs, MaxGuests=10.
+   Log: "Placed N ground-sit marker(s)".
+2) Temple, MaxGuests=30, all groups on: benches fill, the rest sit on the floor, nobody on pews or heads.
+3) Say no at the vows with guests on the ground: do they stand up normally?
+4) Finish a wedding, fast travel away, come back: nobody should still use the old floor spots.
+5) Ask for a meal and skip the line quickly: one meal, one message.
+6) Change house twice in one conversation: the last choice wins, no repeated messages.
+7) Load a 2.1.1 save with an engagement and a marked venue: both still there.

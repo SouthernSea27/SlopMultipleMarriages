@@ -529,8 +529,9 @@ namespace MM::UI
 			Check("Jarls and stewards where you are thane", &c.guestJarls, "The current jarl and steward of every hold where you are thane.");
 			ImGuiMCP::SetNextItemWidth(240.0f);
 			if (ImGuiMCP::SliderInt("Maximum guests (0 = no cap)", &c.guestMaxCount, 0, 46, "%d", 0)) SettingsChanged();
-			HelpMarker("Hard cap on total wedding guests (0 = disabled). When set above 0, this overwrites all other guest count limits, "
-				"including 'Limit guests to the number of seats'. Overflow guests without a chair will sit on the ground.");
+			HelpMarker("Hard cap on total wedding guests across all enabled groups (0 = disabled). When set above 0, this overrides "
+				"'Limit guests to the number of seats' (per-group limits like Friends/Faction members still apply). "
+				"Overflow guests without a chair will sit on the ground.");
 			ImGuiMCP::SetNextItemWidth(240.0f);
 			if (ImGuiMCP::SliderInt("Wait for guests (seconds)", &c.guestWaitSeconds, 10, 900, "%d", 0)) SettingsChanged();
 			HelpMarker("On the wedding day the ceremony starts when every guest has arrived at the venue, or after this wait with whoever made it.");

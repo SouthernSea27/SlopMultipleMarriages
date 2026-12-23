@@ -332,4 +332,49 @@ namespace MM::Guests
 		logger::info("Seats near the venue: {}", n);
 		return n;
 	}
+
+	std::optional<std::size_t> CountReachableFreeSeats(RE::TESObjectREFR* a_sideA, RE::TESObjectREFR* a_sideB, float a_radius,
+		const std::vector<RE::FormID>& a_guests)
+	{
+		auto* cell = a_sideA ? a_sideA->GetParentCell() : nullptr;
+		if (!cell || !cell->IsAttached() || !a_sideB) return std::nullopt;
+		const auto posA = a_sideA->GetPosition();
+		const auto posB = a_sideB->GetPosition();
+		const bool isTemple = cell == Forms::Get().templeCell;
+
+		std::unordered_set<RE::FormID> guestSet(a_guests.begin(), a_guests.end());
+		std::vector<RE::NiPoint3> seatedOthers;
+		cell->ForEachReference([&](RE::TESObjectREFR* r) {
+			auto* a = r ? r->As<RE::Actor>() : nullptr;
+			if (!a || a->IsDead() || guestSet.contains(a->GetFormID())) return RE::BSContainer::ForEachResult::kContinue;
+			auto* st = a->AsActorState();
+			if (!st || st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kIsSitting) return RE::BSContainer::ForEachResult::kContinue;
+			const auto p = a->GetPosition();
+			if (std::min(p.GetDistance(posA), p.GetDistance(posB)) <= a_radius + 100.0f) {
+				seatedOthers.push_back(p);
+			}
+			return RE::BSContainer::ForEachResult::kContinue;
+		});
+
+		std::size_t freeSeats = 0;
+		cell->ForEachReference([&](RE::TESObjectREFR* r) {
+			auto* base = r ? r->GetBaseObject() : nullptr;
+			if (!base || base->GetFormType() != RE::FormType::Furniture || r->IsDisabled()) return RE::BSContainer::ForEachResult::kContinue;
+			if (base->GetFormID() == V::SitCrossLeggedMarker) return RE::BSContainer::ForEachResult::kContinue;
+			if (isTemple && (r->GetFormID() == kDinyaSeat || r->GetFormID() == kBriehlSeat)) return RE::BSContainer::ForEachResult::kContinue;
+			auto* root = r->Get3D();
+			auto* node = root ? root->GetExtraData<RE::BSFurnitureMarkerNode>("FRN") : nullptr;
+			if (!node) return RE::BSContainer::ForEachResult::kContinue;
+			for (auto& m : node->markers) {
+				if (!m.animationType.any(RE::BSFurnitureMarker::AnimationType::kSit)) continue;
+				const auto mp = MarkerWorld(r, m);
+				if (std::min(mp.GetDistance(posA), mp.GetDistance(posB)) > a_radius) continue;
+				const bool taken = std::ranges::any_of(seatedOthers, [&](const RE::NiPoint3& sp) { return sp.GetDistance(mp) < 45.0f; });
+				if (!taken) ++freeSeats;
+			}
+			return RE::BSContainer::ForEachResult::kContinue;
+		});
+		logger::info("Reachable free seats within {:.0f} of guest sides: {}", a_radius, freeSeats);
+		return freeSeats;
+	}
 }
