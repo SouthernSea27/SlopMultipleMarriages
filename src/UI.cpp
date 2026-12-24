@@ -38,10 +38,14 @@ namespace MM::UI
 				PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.f, 4.f));
 				PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.f, 6.f));
 
+				PushStyleColor(ImGuiCol_Text, ImVec4(0.92f, 0.93f, 0.96f, 1.00f));
+				PushStyleColor(ImGuiCol_TextDisabled, ImVec4(0.60f, 0.62f, 0.68f, 1.00f));
 				PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.06f, 0.06f, 0.08f, bgAlpha));
 				PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.06f, 0.06f, 0.08f, bgAlpha));
 				PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.07f, 0.07f, 0.09f, 0.98f));
 				PushStyleColor(ImGuiCol_Border, ImVec4(0.20f, 0.22f, 0.27f, 0.85f));
+				PushStyleColor(ImGuiCol_TitleBg, ImVec4(0.07f, 0.08f, 0.10f, 1.00f));
+				PushStyleColor(ImGuiCol_TitleBgActive, ImVec4(0.11f, 0.13f, 0.17f, 1.00f));
 				PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.12f, 0.13f, 0.16f, 1.00f));
 				PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.16f, 0.18f, 0.22f, 1.00f));
 				PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.20f, 0.23f, 0.29f, 1.00f));
@@ -51,24 +55,34 @@ namespace MM::UI
 				PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.16f, 0.20f, 1.00f));
 				PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.23f, 0.29f, 1.00f));
 				PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.24f, 0.42f, 0.68f, 1.00f));
+				PushStyleColor(ImGuiCol_Tab, ImVec4(0.11f, 0.12f, 0.15f, 1.00f));
+				PushStyleColor(ImGuiCol_TabHovered, ImVec4(0.20f, 0.24f, 0.31f, 1.00f));
+				PushStyleColor(ImGuiCol_TabActive, ImVec4(0.18f, 0.25f, 0.38f, 1.00f));
+				PushStyleColor(ImGuiCol_TabUnfocused, ImVec4(0.09f, 0.10f, 0.13f, 1.00f));
+				PushStyleColor(ImGuiCol_TabUnfocusedActive, ImVec4(0.14f, 0.17f, 0.23f, 1.00f));
 				PushStyleColor(ImGuiCol_CheckMark, ImVec4(0.45f, 0.70f, 1.00f, 1.00f));
 				PushStyleColor(ImGuiCol_SliderGrab, ImVec4(0.42f, 0.65f, 0.95f, 1.00f));
 			}
 
 			~ScopedSlopDarkTheme()
 			{
-				PopStyleColor(15);
+				PopStyleColor(24);
 				PopStyleVar(6);
 			}
 		};
+
+		inline ImVec4 CardBg(float a_bgAlpha)
+		{
+			return ImVec4(0.095f, 0.100f, 0.125f, 0.96f * a_bgAlpha);
+		}
 
 		struct ScopedCard
 		{
 			bool open{ false };
 
-			ScopedCard(const char* a_id, ImVec2 a_size = ImVec2{ 0.0f, 0.0f }, ImGuiWindowFlags a_flags = 0)
+			ScopedCard(const char* a_id, float a_bgAlpha, ImVec2 a_size = ImVec2{ 0.0f, 0.0f }, ImGuiWindowFlags a_flags = 0)
 			{
-				PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.095f, 0.100f, 0.125f, 0.96f));
+				PushStyleColor(ImGuiCol_ChildBg, CardBg(a_bgAlpha));
 				open = BeginChild(a_id, a_size, ImGuiChildFlags_Border, a_flags);
 			}
 
@@ -195,7 +209,17 @@ namespace MM::UI
 		CrosshairSnapshot g_crosshairSnapshot{};
 		std::atomic<std::uint64_t> g_releaseGen{ 0 };
 		std::atomic<std::uint64_t> g_activeReleaseGen{ 0 };
+		std::atomic<std::int64_t>  g_lastUiFrameMs{ 0 };
+		std::atomic<bool>          g_isBinding{ false };
+		std::atomic<bool>          g_bindCancelled{ false };
+		std::atomic<bool>          g_wantTextInput{ false };
 		std::chrono::steady_clock::time_point g_lastSectionFrame{};
+
+		std::int64_t NowMs()
+		{
+			return std::chrono::duration_cast<std::chrono::milliseconds>(
+				std::chrono::steady_clock::now().time_since_epoch()).count();
+		}
 
 		void Task(std::function<void()> a_fn) { SKSE::GetTaskInterface()->AddTask(std::move(a_fn)); }
 
@@ -295,7 +319,14 @@ namespace MM::UI
 
 		void PollBinder()
 		{
-			if (!g_bind.target) return;
+			if (g_bindCancelled.exchange(false)) {
+				g_bind = {};
+			}
+			if (!g_bind.target) {
+				g_isBinding.store(false);
+				return;
+			}
+			g_isBinding.store(true);
 			if (g_bind.settle > 0) {
 				--g_bind.settle;
 				return;
@@ -354,6 +385,8 @@ namespace MM::UI
 					g_bind = {};
 					g_bind.target = a_hk;
 					g_bind.settle = 2;
+					g_bindCancelled.store(false);
+					g_isBinding.store(true);
 				}
 				SameLine();
 				if (Button("Clear")) {
@@ -512,7 +545,7 @@ namespace MM::UI
 			(void)em;
 		}
 
-		void DrawSpouses(ViewState& a_state)
+		void DrawSpouses(ViewState& a_state, float a_bgAlpha)
 		{
 			const auto list = Spouses::Get().Snapshot();
 			if (list.empty()) {
@@ -537,7 +570,7 @@ namespace MM::UI
 			const bool showStatusCol = leftW >= em * 15.0f;
 
 			{
-				ui::ScopedCard leftCard("##spouse_list_card", ImVec2{ leftW, 0.0f });
+				ui::ScopedCard leftCard("##spouse_list_card", a_bgAlpha, ImVec2{ leftW, 0.0f });
 				if (leftCard) {
 					if (list.size() >= 6) {
 						SetNextItemWidth(-FLT_MIN);
@@ -595,7 +628,7 @@ namespace MM::UI
 			SameLine();
 
 			{
-				ui::ScopedCard detailCard("##spouse_detail_card", ImVec2{ 0.0f, 0.0f });
+				ui::ScopedCard detailCard("##spouse_detail_card", a_bgAlpha, ImVec2{ 0.0f, 0.0f });
 				if (detailCard) {
 					for (const auto& s : list) {
 						if (s.refID == sel) {
@@ -694,7 +727,7 @@ namespace MM::UI
 					currentOff = static_cast<int>(offChoices.size());
 					offChoices.push_back({ st.officiantID, st.officiant });
 				}
-				if (snap.formID != 0 && snap.formID != st.officiantID) {
+				if (snap.formID != 0 && snap.formID != st.officiantID && snap.formID != st.fianceID) {
 					offChoices.push_back({ snap.formID, fmt::format("{} (crosshair)", snap.name) });
 				}
 
@@ -728,7 +761,7 @@ namespace MM::UI
 					}
 				} else if (stage == S::kGathering) {
 					const int left = std::max(0, Config().guestWaitSeconds - static_cast<int>(st.waited));
-					TextColored(kYellow, "Guests arriving: %d of %zu. The ceremony starts when all are here, or in about %d s.",
+					TextColored(kYellow, "Guests arriving: %d of %zu. Step up to the altar when all are here, or after about %d s.",
 						st.guestsArrived, st.guests.size(), left);
 				} else if (stage == S::kCeremony) {
 					TextColored(kYellow, "The ceremony is under way.");
@@ -747,7 +780,7 @@ namespace MM::UI
 			}
 		}
 
-		void DrawWeddingBody(ViewState& a_state)
+		void DrawWeddingBody(ViewState& a_state, float a_bgAlpha)
 		{
 			const auto st = Courtship::Get().Status();
 			const auto snap = GetCrosshairSnapshot();
@@ -761,7 +794,7 @@ namespace MM::UI
 			}
 
 			// Top block: only the current step inside a lifted dark card
-			PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.095f, 0.100f, 0.125f, 0.96f));
+			PushStyleColor(ImGuiCol_ChildBg, ui::CardBg(a_bgAlpha));
 			if (BeginChild("##wedding_card", ImVec2{ 0.0f, 0.0f }, ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY, 0)) {
 				if (stage == S::kReception) {
 					TextColored(kGreen, "Reception at %s", st.venue.c_str());
@@ -990,7 +1023,7 @@ namespace MM::UI
 
 				ui::Row("Wait for guests (seconds)");
 				if (SliderInt("##guest_wait", &c.guestWaitSeconds, 10, 900, "%d", 0)) SettingsChanged();
-				ui::Tip("Ceremony starts once all guests arrive or after this wait with whoever made it.");
+				ui::Tip("On the wedding day, once all guests arrive or after this wait, step up to the altar to begin the ceremony.");
 			}
 
 			// 6.4 Interface & Hotkeys
@@ -1335,8 +1368,12 @@ namespace MM::UI
 		}
 
 		// ---- Shared Content -----------------------------------------------
-		void DrawContent(ViewState& a_state)
+		void DrawContent(ViewState& a_state, float a_bgAlpha)
 		{
+			g_lastUiFrameMs.store(NowMs());
+			if (auto* io = GetIO()) {
+				g_wantTextInput.store(io->WantTextInput);
+			}
 			PollBinder();
 
 			const auto st = Courtship::Get().Status();
@@ -1376,13 +1413,13 @@ namespace MM::UI
 				const auto spouseTabLabel = fmt::format("Spouses ({})###spouses", spousesCount);
 				if (BeginTabItem(spouseTabLabel.c_str(), nullptr, tabFlags(kTabSpouses))) {
 					if (a_state.openTab == kTabSpouses) a_state.openTab = -1;
-					DrawSpouses(a_state);
+					DrawSpouses(a_state, a_bgAlpha);
 					EndTabItem();
 				}
 
 				if (BeginTabItem("Wedding###wedding", nullptr, tabFlags(kTabWedding))) {
 					if (a_state.openTab == kTabWedding) a_state.openTab = -1;
-					DrawWeddingBody(a_state);
+					DrawWeddingBody(a_state, a_bgAlpha);
 					EndTabItem();
 				}
 
@@ -1415,9 +1452,10 @@ namespace MM::UI
 			}
 			g_lastSectionFrame = now;
 
-			ui::ScopedSlopDarkTheme theme(0.94f);
+			constexpr float kSectionAlpha = 0.94f;
+			ui::ScopedSlopDarkTheme theme(kSectionAlpha);
 			if (BeginChild("##smm_canvas", ImVec2{ 0.0f, 0.0f }, 0, 0)) {
-				DrawContent(g_sectionState);
+				DrawContent(g_sectionState, kSectionAlpha);
 			}
 			EndChild();
 		}
@@ -1429,9 +1467,10 @@ namespace MM::UI
 			SetNextWindowSize(ImVec2{ vp->Size.x * 0.5f, vp->Size.y * 0.6f }, ImGuiCond_FirstUseEver);
 			bool open = true;
 			{
-				ui::ScopedSlopDarkTheme theme(Config().windowOpacity);
+				const float alpha = Config().windowOpacity;
+				ui::ScopedSlopDarkTheme theme(alpha);
 				if (Begin("Slop Multiple Marriages##MM", &open, ImGuiWindowFlags_NoCollapse)) {
-					DrawContent(g_windowState);
+					DrawContent(g_windowState, alpha);
 				}
 				End();
 			}
@@ -1453,7 +1492,26 @@ namespace MM::UI
 		logger::info("UI registered");
 	}
 
-	bool IsBinding() { return g_bind.target != nullptr; }
+	bool IsBinding()
+	{
+		if (!g_isBinding.load()) return false;
+		if (NowMs() - g_lastUiFrameMs.load() > 250) {
+			g_bindCancelled.store(true);
+			g_isBinding.store(false);
+			return false;
+		}
+		return true;
+	}
+
+	bool IsTyping()
+	{
+		if (!g_wantTextInput.load()) return false;
+		if (NowMs() - g_lastUiFrameMs.load() > 250) {
+			g_wantTextInput.store(false);
+			return false;
+		}
+		return true;
+	}
 
 	void ClearCrosshairSnapshot()
 	{
@@ -1469,6 +1527,8 @@ namespace MM::UI
 				RequestCrosshairSnapshot();
 			} else {
 				g_bind = {};
+				g_isBinding.store(false);
+				g_wantTextInput.store(false);
 				g_windowState.confirm = {};
 				g_activeReleaseGen.store(0);
 				ClearCrosshairSnapshot();
@@ -1481,6 +1541,8 @@ namespace MM::UI
 		if (g_window) {
 			g_window->IsOpen = false;
 			g_bind = {};
+			g_isBinding.store(false);
+			g_wantTextInput.store(false);
 			g_windowState.confirm = {};
 			g_activeReleaseGen.store(0);
 			ClearCrosshairSnapshot();

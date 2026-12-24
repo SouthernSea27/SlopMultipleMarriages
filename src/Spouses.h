@@ -68,7 +68,6 @@ namespace MM
 		bool HouseAvailable(Forms::Home a_home) const;
 
 		// Start over: find every spouse/fiance, mark missed ones by hand, release them all.
-		void MarkCrosshairAsSpouse();
 		void MarkAsSpouse(RE::FormID a_ref);
 		void PrepareRelease();                           // fills the confirm list (game thread)
 		void ReleaseAll();                               // no relationship penalty

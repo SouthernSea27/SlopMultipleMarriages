@@ -178,7 +178,7 @@ namespace MM::Events
 					if (!b) continue;
 					const auto key = b->GetIDCode();
 					Keys::OnButton(key, b->IsPressed());
-					if (!b->IsDown() || UI::IsBinding()) continue;
+					if (!b->IsDown() || UI::IsBinding() || UI::IsTyping()) continue;
 
 					auto* ui = RE::UI::GetSingleton();
 					if (!ui || ui->IsMenuOpen(RE::Console::MENU_NAME) || ui->IsMenuOpen(RE::MainMenu::MENU_NAME) ||

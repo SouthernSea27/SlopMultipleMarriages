@@ -7,4 +7,5 @@ namespace MM::UI
 	void Close();
 	void ClearCrosshairSnapshot();
 	bool IsBinding();
+	bool IsTyping();
 }

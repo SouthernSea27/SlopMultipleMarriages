@@ -13,6 +13,7 @@ namespace MM
 
 	struct CourtshipStatus
 	{
+		RE::FormID  fianceID{ 0 };
 		std::string fiance;
 		std::string receptionSpouse;
 		int         stage{ 0 };            // see Courtship::Stage
@@ -60,8 +61,6 @@ namespace MM
 		void ResetVanillaMarriage();
 		void SetPlannedVenue(int a_index);
 		void SetOfficiant(RE::FormID a_ref);
-		void SetOfficiantFromCrosshair();
-		void SetOfficiantMaramal();
 		void ForgetVenue(int a_index);                         // 1.. (the temple can't be removed)
 
 		// any thread

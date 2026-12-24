@@ -170,7 +170,10 @@ namespace MM
 	{
 		CourtshipStatus st;
 		auto& f = Forms::Get();
-		if (auto* a = Fiance()) st.fiance = a->GetDisplayFullName();
+		if (auto* a = Fiance()) {
+			st.fianceID = a->GetFormID();
+			st.fiance = a->GetDisplayFullName();
+		}
 		if (auto* rs = Ref(receptionSpouse_)) st.receptionSpouse = rs->GetDisplayFullName();
 		st.stage = static_cast<int>(stage_);
 		st.ceremonyDay = ceremonyDay_;
@@ -415,24 +418,6 @@ namespace MM
 		officiant_ = a->GetFormID();
 		RefreshStatus();
 		Notify(fmt::format("{} will lead the wedding.", a->GetDisplayFullName()));
-	}
-
-	void Courtship::SetOfficiantFromCrosshair()
-	{
-		std::scoped_lock l(lock_);
-		auto* a = CrosshairActor();
-		if (!a || a->IsDead() || a->IsChild() || a->GetFormID() == fiance_) {
-			Notify("Look at the NPC who should marry you, then press the button again.");
-			return;
-		}
-		officiant_ = a->GetFormID();
-		Notify(fmt::format("{} will lead the wedding.", a->GetDisplayFullName()));
-	}
-
-	void Courtship::SetOfficiantMaramal()
-	{
-		std::scoped_lock l(lock_);
-		officiant_ = 0;
 	}
 
 	void Courtship::SummonMaramal()

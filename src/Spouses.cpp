@@ -1134,22 +1134,6 @@ namespace MM
 		logger::info("Marked {} [{:08X}] as spouse by hand", actor->GetDisplayFullName(), actor->GetFormID());
 	}
 
-	void Spouses::MarkCrosshairAsSpouse()
-	{
-		auto* actor = CrosshairActor();
-		if (!actor || actor->IsPlayerRef() || actor->IsDead() || actor->IsChild()) {
-			Notify("Look at your spouse first.");
-			return;
-		}
-		std::scoped_lock l(lock_);
-		if (Find(actor->GetFormID())) {
-			Notify(fmt::format("{} is already listed as your spouse.", actor->GetDisplayFullName()));
-			return;
-		}
-		Register(actor);
-		logger::info("Marked {} [{:08X}] as spouse by hand", actor->GetDisplayFullName(), actor->GetFormID());
-	}
-
 	void Spouses::PrepareRelease()
 	{
 		std::scoped_lock l(lock_);
