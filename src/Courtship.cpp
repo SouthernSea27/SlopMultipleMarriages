@@ -26,6 +26,7 @@ namespace MM
 		constexpr float kMaxGroundHeightDelta = 40.0f;
 		constexpr float kMaxWaitOutsideHeightDelta = 200.0f;
 		constexpr float kAtDoorDistance = 1000.0f;
+		constexpr std::uint32_t kInvalidSlot = 0xFFFFFFFFu;
 		constexpr std::size_t kMaxGuests = 6 + Forms::Alias::GuestCount;
 
 		RE::Actor* Ref(RE::FormID a_id) { return a_id ? RE::TESForm::LookupByID<RE::Actor>(a_id) : nullptr; }
@@ -387,6 +388,37 @@ namespace MM
 			logger::info("Cleared any leftover wedding follower package overrides");
 		}
 		if (stage_ >= Stage::kArranged && f.weddingQuest && Running(f.weddingQuest)) {
+			// Rebuild guestSlots_ from the wedding quest's live aliases BEFORE stale-slot cleanup
+			// so ApplyFollowerBehavior, ApplySeatLimit, and late-guest side matching know which
+			// slots belong to invited guests. Never use 0 as a sentinel (slot 0 is the fiance).
+			guestSlots_.assign(guests_.size(), kInvalidSlot);
+			std::unordered_map<RE::FormID, std::uint32_t> actorToSlot;
+			auto recordAliasSlot = [&](std::uint32_t a_aliasId) {
+				if (auto* refAlias = AliasByID(f.weddingQuest, a_aliasId)) {
+					if (auto* actor = refAlias->GetActorReference()) {
+						actorToSlot.emplace(actor->GetFormID(), a_aliasId);
+					}
+				}
+			};
+			for (std::uint32_t id : Forms::Alias::WitnessA) recordAliasSlot(id);
+			for (std::uint32_t id : Forms::Alias::WitnessB) recordAliasSlot(id);
+			for (std::uint32_t id = Forms::Alias::GuestFirst; id < Forms::Alias::GuestFirst + Forms::Alias::GuestCount; ++id) {
+				recordAliasSlot(id);
+			}
+			std::size_t rebuilt = 0;
+			std::size_t missing = 0;
+			for (std::size_t gi = 0; gi < guests_.size(); ++gi) {
+				if (auto it = actorToSlot.find(guests_[gi]); it != actorToSlot.end()) {
+					guestSlots_[gi] = it->second;
+					++rebuilt;
+				} else {
+					++missing;
+				}
+			}
+			if (rebuilt > 0 || missing > 0) {
+				logger::info("Rebuilt guestSlots_ on load: {} matched, {} missing", rebuilt, missing);
+			}
+
 			const std::unordered_set<RE::FormID> invitedGuests(guests_.begin(), guests_.end());
 			std::size_t cleared = 0;
 			auto clearStale = [&](std::uint32_t a_aliasId, bool a_onlyIfNotInvited) {
@@ -727,7 +759,7 @@ namespace MM
 		auto& f = Forms::Get();
 		for (std::size_t i = cap; i < guests_.size(); ++i) {
 			const auto id = guests_[i];
-			if (i < guestSlots_.size()) {
+			if (i < guestSlots_.size() && guestSlots_[i] != kInvalidSlot) {
 				ClearAlias(guestSlots_[i]);
 			} else if (f.weddingQuest) {
 				for (auto* base : f.weddingQuest->aliases) {
@@ -1128,17 +1160,28 @@ namespace MM
 		if (mode == 1) {
 			// Sit as guests: place active followers into free Guest aliases (so SFF yields automatically)
 			// and apply a high-priority sit override for non-SFF / compat-off followers.
-			std::unordered_set<std::uint32_t> usedSlots(guestSlots_.begin(), guestSlots_.end());
+			std::unordered_set<std::uint32_t> usedSlots;
+			for (auto s : guestSlots_) {
+				if (s != kInvalidSlot) usedSlots.insert(s);
+			}
 			std::uint32_t nextSlot = Forms::Alias::GuestFirst;
 			const std::uint32_t endSlot = Forms::Alias::GuestFirst + Forms::Alias::GuestCount;
 			std::size_t sideIdx = 0;
+
+			auto slotOccupied = [&](std::uint32_t a_slot) {
+				if (usedSlots.contains(a_slot)) return true;
+				if (auto* refAlias = AliasByID(f.weddingQuest, a_slot)) {
+					if (refAlias->GetActorReference() != nullptr) return true;
+				}
+				return false;
+			};
 
 			for (auto* a : activeFollowers) {
 				const auto id = a->GetFormID();
 				const bool alreadyGuest = std::ranges::find(guests_, id) != guests_.end();
 				std::uint32_t slot = 0;
 				if (!alreadyGuest) {
-					while (nextSlot < endSlot && usedSlots.contains(nextSlot)) ++nextSlot;
+					while (nextSlot < endSlot && slotOccupied(nextSlot)) ++nextSlot;
 					if (nextSlot < endSlot) {
 						slot = nextSlot++;
 						usedSlots.insert(slot);
@@ -1193,7 +1236,7 @@ namespace MM
 			if (auto it = std::ranges::find(guests_, id); it != guests_.end()) {
 				const auto gi = static_cast<std::size_t>(std::distance(guests_.begin(), it));
 				if (gi < guestSlots_.size()) {
-					ClearAlias(guestSlots_[gi]);
+					if (guestSlots_[gi] != kInvalidSlot) ClearAlias(guestSlots_[gi]);
 					guestSlots_.erase(guestSlots_.begin() + static_cast<std::ptrdiff_t>(gi));
 				}
 				if (gi < guestNames_.size()) guestNames_.erase(guestNames_.begin() + static_cast<std::ptrdiff_t>(gi));

@@ -1,4 +1,4 @@
-# Slop Multiple Marriages 2.2.12
+# Slop Multiple Marriages 2.2.13
 
 Marry as many NPCs as you like. The first marriage is the normal vanilla one. Every marriage after that goes through the mod's own quest, dialogue and ceremony, so no vanilla record is edited and load order doesn't matter.
 
