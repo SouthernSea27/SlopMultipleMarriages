@@ -166,6 +166,12 @@ namespace MM::Events
 			}
 		};
 
+		// DirectInput / SKSE scancodes: F1 (0x3B)..F10 (0x44), F11 (0x57), F12 (0x58).
+		constexpr bool IsFunctionKeyScancode(std::uint32_t a_code) noexcept
+		{
+			return (a_code >= 0x3B && a_code <= 0x44) || a_code == 0x57 || a_code == 0x58;
+		}
+
 		class InputSink : public RE::BSTEventSink<RE::InputEvent*>
 		{
 		public:
@@ -178,7 +184,8 @@ namespace MM::Events
 					if (!b) continue;
 					const auto key = b->GetIDCode();
 					Keys::OnButton(key, b->IsPressed());
-					if (!b->IsDown() || UI::IsBinding() || UI::IsTyping()) continue;
+					if (!b->IsDown() || UI::IsBinding()) continue;
+					if (UI::IsTyping() && !IsFunctionKeyScancode(key)) continue;
 
 					auto* ui = RE::UI::GetSingleton();
 					if (!ui || ui->IsMenuOpen(RE::Console::MENU_NAME) || ui->IsMenuOpen(RE::MainMenu::MENU_NAME) ||
