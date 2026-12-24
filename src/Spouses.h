@@ -62,12 +62,14 @@ namespace MM
 		bool TeleportTo(RE::FormID a_ref);
 		bool HandToVanilla(RE::FormID a_ref);            // before uninstalling: vanilla quest takes this spouse
 		bool MakeMarriageable(RE::Actor* a_actor, bool a_notify = true);
+		void MakeMarriageableByID(RE::FormID a_ref);
 		void RemoveMarriageable(RE::FormID a_ref);
 		void MarkCrosshairTarget();
 		bool HouseAvailable(Forms::Home a_home) const;
 
 		// Start over: find every spouse/fiance, mark missed ones by hand, release them all.
 		void MarkCrosshairAsSpouse();
+		void MarkAsSpouse(RE::FormID a_ref);
 		void PrepareRelease();                           // fills the confirm list (game thread)
 		void ReleaseAll();                               // no relationship penalty
 		void CancelRelease();

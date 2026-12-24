@@ -34,6 +34,7 @@ namespace MM
 		std::vector<std::pair<std::string, std::string>> guests;   // name, why
 		std::vector<std::string> venues;                          // 0 = Temple of Mara
 		int         plannedVenue{ 0 };
+		RE::FormID  officiantID{ 0 };
 		bool        officiantIsCustom{ false };
 	};
 
@@ -58,6 +59,7 @@ namespace MM
 		void Arrange();                                        // planner button (or Maramal's line)
 		void ResetVanillaMarriage();
 		void SetPlannedVenue(int a_index);
+		void SetOfficiant(RE::FormID a_ref);
 		void SetOfficiantFromCrosshair();
 		void SetOfficiantMaramal();
 		void ForgetVenue(int a_index);                         // 1.. (the temple can't be removed)

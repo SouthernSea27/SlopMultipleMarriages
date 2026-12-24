@@ -6,7 +6,11 @@
 #include "Spouses.h"
 
 // Pulls in <windows.h>; must come after CommonLib (PCH.h is force-included).
+#include <algorithm>
+#include <cctype>
 #include <cfloat>
+#include <chrono>
+#include <mutex>
 #include "SKSEMenuFramework.h"
 
 namespace MM::Compat
@@ -19,11 +23,106 @@ namespace MM::UI
 	using namespace ImGuiMCP;
 	using Home = Forms::Home;
 
+	namespace ui
+	{
+		using namespace ImGuiMCP;
+
+		struct ScopedSlopDarkTheme
+		{
+			explicit ScopedSlopDarkTheme(float bgAlpha = 0.94f)
+			{
+				PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.f, 10.f));
+				PushStyleVar(ImGuiStyleVar_ChildRounding, 5.f);
+				PushStyleVar(ImGuiStyleVar_FrameRounding, 4.f);
+				PushStyleVar(ImGuiStyleVar_GrabRounding, 4.f);
+				PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.f, 4.f));
+				PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.f, 6.f));
+
+				PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.06f, 0.06f, 0.08f, bgAlpha));
+				PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.06f, 0.06f, 0.08f, bgAlpha));
+				PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.07f, 0.07f, 0.09f, 0.98f));
+				PushStyleColor(ImGuiCol_Border, ImVec4(0.20f, 0.22f, 0.27f, 0.85f));
+				PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.12f, 0.13f, 0.16f, 1.00f));
+				PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.16f, 0.18f, 0.22f, 1.00f));
+				PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.20f, 0.23f, 0.29f, 1.00f));
+				PushStyleColor(ImGuiCol_Header, ImVec4(0.13f, 0.15f, 0.19f, 1.00f));
+				PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0.18f, 0.21f, 0.27f, 1.00f));
+				PushStyleColor(ImGuiCol_HeaderActive, ImVec4(0.22f, 0.26f, 0.34f, 1.00f));
+				PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.16f, 0.20f, 1.00f));
+				PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.23f, 0.29f, 1.00f));
+				PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.24f, 0.42f, 0.68f, 1.00f));
+				PushStyleColor(ImGuiCol_CheckMark, ImVec4(0.45f, 0.70f, 1.00f, 1.00f));
+				PushStyleColor(ImGuiCol_SliderGrab, ImVec4(0.42f, 0.65f, 0.95f, 1.00f));
+			}
+
+			~ScopedSlopDarkTheme()
+			{
+				PopStyleColor(15);
+				PopStyleVar(6);
+			}
+		};
+
+		struct ScopedCard
+		{
+			bool open{ false };
+
+			ScopedCard(const char* a_id, ImVec2 a_size = ImVec2{ 0.0f, 0.0f }, ImGuiWindowFlags a_flags = 0)
+			{
+				PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.095f, 0.100f, 0.125f, 0.96f));
+				open = BeginChild(a_id, a_size, ImGuiChildFlags_Border, a_flags);
+			}
+
+			~ScopedCard()
+			{
+				EndChild();
+				PopStyleColor(1);
+			}
+
+			explicit operator bool() const { return open; }
+		};
+
+		// Label left, control right. Draw the control right after this call.
+		inline void Row(const char* label)
+		{
+			const float em = GetFontSize();
+			const float left = GetCursorPosX();
+			const float full = GetContentRegionAvail().x;
+			const float col = full * 0.42f < em * 13.0f ? full * 0.42f : em * 13.0f;
+			AlignTextToFramePadding();
+			TextUnformatted(label);
+			SameLine(left + col);
+			const float avail = GetContentRegionAvail().x;
+			SetNextItemWidth(avail < em * 12.5f ? avail : em * 12.5f);
+		}
+
+		// Replaces TextDisabled for readable secondary text (75% alpha).
+		inline void HelpText(const char* text)
+		{
+			ImVec4 c = *GetStyleColorVec4(ImGuiCol_Text);
+			c.w *= 0.75f;
+			PushStyleColor(ImGuiCol_Text, c);
+			TextWrapped("%s", text);
+			PopStyleColor();
+		}
+
+		inline void HelpTextInline(const char* text)
+		{
+			ImVec4 c = *GetStyleColorVec4(ImGuiCol_Text);
+			c.w *= 0.75f;
+			PushStyleColor(ImGuiCol_Text, c);
+			TextUnformatted(text);
+			PopStyleColor();
+		}
+
+		inline void Tip(const char* text)
+		{
+			if (text && *text) SetItemTooltip("%s", text);
+		}
+	}
+
 	namespace
 	{
-		MENU_WINDOW             g_window = nullptr;
-		std::atomic<RE::FormID> g_selected{ 0 };
-		std::atomic<RE::FormID> g_confirmDivorce{ 0 };
+		MENU_WINDOW g_window = nullptr;
 
 		constexpr ImVec4 kGreen{ 0.45f, 0.85f, 0.45f, 1.0f };
 		constexpr ImVec4 kYellow{ 0.95f, 0.80f, 0.35f, 1.0f };
@@ -32,7 +131,93 @@ namespace MM::UI
 		constexpr ImVec4 kBlue{ 0.50f, 0.70f, 1.00f, 1.0f };
 		constexpr ImVec4 kPink{ 0.95f, 0.60f, 0.75f, 1.0f };
 
+		enum TabIndex : int
+		{
+			kTabSpouses = 0,
+			kTabWedding = 1,
+			kTabSettings = 2,
+			kTabTools = 3
+		};
+
+		enum SettingsSection : int
+		{
+			kSecMarriage = 0,
+			kSecHomeLife = 1,
+			kSecGuests = 2,
+			kSecInterface = 3
+		};
+
+		enum class ConfirmKind : int
+		{
+			kNone = 0,
+			kDivorce,
+			kReleaseAll,
+			kResetVanilla,
+			kCallOff,
+			kHandToVanilla,
+			kRemoveVenue
+		};
+
+		struct ConfirmRequest
+		{
+			ConfirmKind   kind{ ConfirmKind::kNone };
+			bool          openPending{ false };
+			RE::FormID    targetID{ 0 };
+			int           venueIndex{ 0 };
+			std::string   targetName;
+			std::uint64_t releaseGen{ 0 };
+		};
+
+		struct ViewState
+		{
+			RE::FormID     selectedSpouse{ 0 };
+			char           spouseFilter[64]{};
+			int            openTab{ -1 };
+			int            openSection{ -1 };
+			bool           autoTabChecked{ false };
+			bool           showGuests{ false };
+			int            lastFixedGuestMax{ 20 };
+			RE::FormID     handbackSpouse{ 0 };
+			ConfirmRequest confirm{};
+		};
+
+		ViewState g_windowState{};
+		ViewState g_sectionState{};
+
+		// ---- Crosshair snapshot (locked FormID + name captured when menu opens) ----
+		struct CrosshairSnapshot
+		{
+			RE::FormID  formID{ 0 };
+			std::string name;
+		};
+
+		std::mutex        g_crosshairLock;
+		CrosshairSnapshot g_crosshairSnapshot{};
+		std::atomic<std::uint64_t> g_releaseGen{ 0 };
+		std::atomic<std::uint64_t> g_activeReleaseGen{ 0 };
+		std::chrono::steady_clock::time_point g_lastSectionFrame{};
+
 		void Task(std::function<void()> a_fn) { SKSE::GetTaskInterface()->AddTask(std::move(a_fn)); }
+
+		CrosshairSnapshot GetCrosshairSnapshot()
+		{
+			std::scoped_lock l(g_crosshairLock);
+			return g_crosshairSnapshot;
+		}
+
+		void RequestCrosshairSnapshot()
+		{
+			Task([]() {
+				CrosshairSnapshot snap{};
+				if (auto* a = Util::CrosshairActor(); a && !a->IsPlayerRef() && !a->IsDead() && !a->IsChild()) {
+					snap.formID = a->GetFormID();
+					snap.name = a->GetDisplayFullName();
+					if (snap.name.empty()) snap.name = "NPC";
+				}
+				std::scoped_lock l(g_crosshairLock);
+				g_crosshairSnapshot = std::move(snap);
+			});
+		}
 
 		void SettingsChanged()
 		{
@@ -40,18 +225,46 @@ namespace MM::UI
 			Task([]() { Config().ApplyToGame(); });
 		}
 
-		void HelpMarker(const char* a_text)
-		{
-			ImGuiMCP::SameLine();
-			ImGuiMCP::TextDisabled("(?)");
-			if (ImGuiMCP::IsItemHovered(0)) ImGuiMCP::SetTooltip("%s", a_text);
-		}
-
 		void Check(const char* a_label, bool* a_v, const char* a_help = nullptr)
 		{
-			const bool c = ImGuiMCP::Checkbox(a_label, a_v);
-			if (a_help) HelpMarker(a_help);
+			const bool c = Checkbox(a_label, a_v);
+			ui::Tip(a_help);
 			if (c) SettingsChanged();
+		}
+
+		bool ContainsCaseInsensitive(std::string_view a_haystack, std::string_view a_needle)
+		{
+			if (a_needle.empty()) return true;
+			auto it = std::search(
+				a_haystack.begin(), a_haystack.end(),
+				a_needle.begin(), a_needle.end(),
+				[](unsigned char a, unsigned char b) {
+					return std::tolower(a) == std::tolower(b);
+				});
+			return it != a_haystack.end();
+		}
+
+		void RequestConfirm(ViewState& a_state, ConfirmKind a_kind, RE::FormID a_targetID = 0, std::string a_name = {}, int a_venueIndex = 0)
+		{
+			a_state.confirm = {};
+			a_state.confirm.kind = a_kind;
+			a_state.confirm.openPending = true;
+			a_state.confirm.targetID = a_targetID;
+			a_state.confirm.targetName = std::move(a_name);
+			a_state.confirm.venueIndex = a_venueIndex;
+
+			if (a_kind == ConfirmKind::kReleaseAll) {
+				const auto gen = ++g_releaseGen;
+				g_activeReleaseGen.store(gen);
+				a_state.confirm.releaseGen = gen;
+				Task([gen]() {
+					Spouses::Get().CancelRelease();
+					Spouses::Get().PrepareRelease();
+					if (g_activeReleaseGen.load() != gen) {
+						Spouses::Get().CancelRelease();
+					}
+				});
+			}
 		}
 
 		// ---- hotkey capture (polls the keyboard; the menu swallows game input) ----
@@ -116,74 +329,124 @@ namespace MM::UI
 			g_bind = {};
 		}
 
-		void KeyBind(const char* a_label, Keys::Hotkey* a_hk)
+		void DrawKeyBindRow(const char* a_label, Keys::Hotkey* a_hk)
 		{
-			ImGuiMCP::PushID(a_label);
-			ImGuiMCP::Text("%s:", a_label);
-			ImGuiMCP::SameLine(260.0f, -1.0f);
+			PushID(a_label);
+			TableNextRow(0, 0.0f);
+			TableNextColumn();
+			AlignTextToFramePadding();
+			TextUnformatted(a_label);
+
+			TableNextColumn();
+			AlignTextToFramePadding();
 			if (g_bind.target == a_hk) {
 				std::string sofar;
 				for (auto c : g_bind.order) sofar += (sofar.empty() ? "" : " + ") + Keys::CodeName(c);
-				ImGuiMCP::TextColored(kYellow, "%s", sofar.empty() ? "Press a key or two keys together (Esc cancels)..." : (sofar + "  (release to confirm)").c_str());
+				TextColored(kYellow, "%s", sofar.empty() ? "Press 1-2 keys (Esc cancels)..." : (sofar + " (release)").c_str());
 			} else {
-				ImGuiMCP::TextColored(kBlue, "%s", Keys::ToString(*a_hk).c_str());
-				ImGuiMCP::SameLine(460.0f, -1.0f);
-				ImGuiMCP::BeginDisabled(g_bind.target != nullptr);
-				if (ImGuiMCP::Button("Bind")) {
+				TextColored(kBlue, "%s", Keys::ToString(*a_hk).c_str());
+			}
+
+			TableNextColumn();
+			if (g_bind.target != a_hk) {
+				BeginDisabled(g_bind.target != nullptr);
+				if (Button("Bind")) {
 					g_bind = {};
 					g_bind.target = a_hk;
 					g_bind.settle = 2;
 				}
-				ImGuiMCP::SameLine();
-				if (ImGuiMCP::Button("Clear")) {
+				SameLine();
+				if (Button("Clear")) {
 					*a_hk = {};
 					Config().Save();
 				}
-				ImGuiMCP::EndDisabled();
+				EndDisabled();
 			}
-			ImGuiMCP::PopID();
+			PopID();
+		}
+
+		// ---- Shared helpers for Spouse status ----
+		struct SpouseStatusInfo
+		{
+			std::string text;
+			ImVec4      color{ kGrey };
+			int         priority{ 99 };  // 1..5, 99 = none
+			const char* marker{ "" };    // "!" for priorities 1-2, "*" for vanilla
+		};
+
+		SpouseStatusInfo GetSpouseStatus(const Spouse& s)
+		{
+			const auto& c = Config();
+			if (s.newlywed) return { "Choose a home", kYellow, 1, " !" };
+			if (!c.homeLastChoiceWithSFF && s.sffLeftover) return { "Dismissed", kYellow, 2, " !" };
+			if (s.sffManaged) return { "Following", kBlue, 3, "" };
+			if (!s.vanillaSpouse) {
+				const bool mealReady = c.meals && s.MealReady();
+				const auto gold = c.income ? s.PendingIncome() : 0;
+				if (mealReady && gold > 0) return { fmt::format("Meal, {} gold", gold), kGreen, 4, "" };
+				if (mealReady) return { "Meal", kGreen, 4, "" };
+				if (gold > 0) return { fmt::format("{} gold", gold), kGreen, 4, "" };
+			}
+			if (s.vanillaSpouse) return { "Vanilla", kBlue, 5, " *" };
+			return { "", kGrey, 99, "" };
+		}
+
+		const char* DivorceRankName(int a_rank)
+		{
+			static const char* kNames[] = { "Archnemesis", "Enemy", "Foe", "Rival", "Acquaintance", "Friend" };
+			return kNames[std::clamp(a_rank + 4, 0, 5)];
 		}
 
 		// ---- Spouses tab --------------------------------------------------
-		void DrawSpouseDetail(const Spouse& s)
+		void DrawSpouseDetail(ViewState& a_state, const Spouse& s)
 		{
 			const auto ref = s.refID;
 			const auto& c = Config();
+			const float em = GetFontSize();
 
-			ImGuiMCP::TextColored(kPink, "%s", s.name.c_str());
+			// 1. Name (+ vanilla tag)
+			TextColored(kPink, "%s", s.name.c_str());
 			if (s.vanillaSpouse) {
-				ImGuiMCP::SameLine();
-				ImGuiMCP::TextColored(kBlue, "(vanilla spouse)");
-				HelpMarker("This spouse is held by the vanilla marriage quest (RelationshipMarriageFIN).");
+				SameLine();
+				TextColored(kBlue, "(vanilla spouse)");
+				ui::Tip("Held by the vanilla marriage quest (RelationshipMarriageFIN).");
 			}
-			if (ImGuiMCP::Button("Summon")) Task([ref]() { Spouses::Get().Summon(ref); });
-			ImGuiMCP::SameLine();
-			if (ImGuiMCP::Button("Teleport to")) {
+
+			// 2. One line: location, then Married N days ago
+			const auto days = static_cast<int>(GameDaysPassed() - s.marriedDay);
+			const std::string loc = s.loaded
+				? fmt::format("Nearby ({:.0f} units)", s.distance)
+				: (s.location.empty() ? std::string("Elsewhere") : s.location);
+			const std::string meta = fmt::format("{} - Married {} day{} ago", loc, days, days == 1 ? "" : "s");
+			ui::HelpText(meta.c_str());
+
+			// 3. Callout (only if needed)
+			if (s.newlywed) {
+				TextColored(kYellow, "Just married: talk to them to choose where you'll live.");
+			} else if (s.sffManaged) {
+				TextColored(kBlue, "Following you (Slop Follower Framework).");
+				ui::Tip("SFF manages their protection and location while following. Their marriage home applies again when dismissed.");
+			} else if (!c.homeLastChoiceWithSFF && s.sffLeftover) {
+				TextColored(kYellow, "Dismissed by Slop Follower Framework.");
+				ui::Tip("SFF may keep them at a custom home. Click below to clear SFF's leftover package and apply their marriage home.");
+				if (Button("Send to marriage home")) Task([ref]() { Spouses::Get().SendToMarriageHome(ref); });
+			}
+
+			// 4. Buttons: Summon, Teleport to
+			Spacing();
+			if (Button("Summon")) Task([ref]() { Spouses::Get().Summon(ref); });
+			ui::Tip("Move this spouse to your current location.");
+			SameLine();
+			if (Button("Teleport to")) {
 				Close();
 				Task([ref]() { Spouses::Get().TeleportTo(ref); });
 			}
-			if (s.newlywed) {
-				ImGuiMCP::TextColored(kYellow, "Just married: talk to them to choose where you'll live.");
-			}
-			if (s.sffManaged) {
-				ImGuiMCP::TextColored(kBlue, "Following you (Slop Follower Framework)");
-				HelpMarker("While they follow you, SFF decides their protection and where they go. Their marriage home applies again once dismissed.");
-			} else if (!c.homeLastChoiceWithSFF && s.sffLeftover) {
-				ImGuiMCP::TextColored(kYellow, "Dismissed by Slop Follower Framework");
-				HelpMarker("If SFF has a custom home set for them, it keeps them there instead of their marriage home. "
-				           "'Send to marriage home' removes SFF's leftover and applies the home below.");
-				if (ImGuiMCP::Button("Send to marriage home")) Task([ref]() { Spouses::Get().SendToMarriageHome(ref); });
-			}
-			if (s.loaded) {
-				ImGuiMCP::TextDisabled("Nearby, %.0f units away", s.distance);
-			} else {
-				ImGuiMCP::TextDisabled("%s", s.location.empty() ? "Elsewhere" : s.location.c_str());
-			}
-			const auto days = static_cast<int>(GameDaysPassed() - s.marriedDay);
-			ImGuiMCP::TextDisabled("Married %d day%s ago", days, days == 1 ? "" : "s");
-			ImGuiMCP::Separator();
+			ui::Tip("Close the menu and travel to this spouse.");
 
-			ImGuiMCP::SeparatorText("Home");
+			Spacing();
+			Separator();
+
+			// 5. Home dropdown (full width)
 			std::vector<Home> options;
 			if (s.vanillaSpouse || s.home == Home::kVanilla) options.push_back(Home::kVanilla);
 			for (std::int32_t i = 0; i < static_cast<std::int32_t>(Home::kTotal); ++i) {
@@ -194,7 +457,7 @@ namespace MM::UI
 			std::vector<const char*> labels;
 			int current = 0;
 			for (std::size_t i = 0; i < options.size(); ++i) {
-				labels.push_back(options[i] == Home::kVanilla ? "Vanilla (the vanilla marriage quest decides)" : Forms::HomeName(options[i]));
+				labels.push_back(options[i] == Home::kVanilla ? "Vanilla (marriage quest decides)" : Forms::HomeName(options[i]));
 				if (!showSffHome && options[i] == s.home) current = static_cast<int>(i);
 			}
 			int sffHomeIndex = -1;
@@ -203,456 +466,977 @@ namespace MM::UI
 				labels.push_back("Slop Follower Framework home");
 				current = sffHomeIndex;
 			}
-			ImGuiMCP::SetNextItemWidth(320.0f);
-			if (ImGuiMCP::Combo("Lives at", &current, labels.data(), static_cast<int>(labels.size()), -1)) {
+			ui::HelpTextInline("Lives at");
+			SetNextItemWidth(-FLT_MIN);
+			if (Combo("##livesat", &current, labels.data(), static_cast<int>(labels.size()), -1)) {
 				if (current != sffHomeIndex) {
 					const auto h = options[static_cast<std::size_t>(current)];
 					Task([ref, h]() { Spouses::Get().SetHome(ref, h); });
 				}
 			}
-			HelpMarker("Player houses use the vanilla spouse AI packages for that house (needs PapyrusUtil).\n"
-			           "'Their own home' gives them back their normal daily life.\n"
-			           "'Stay where they are now' works for any house, including Severin Manor and modded homes.");
+			ui::Tip("Player houses use vanilla AI packages (needs PapyrusUtil). 'Stay where they are now' works for any home including modded ones.");
 
-			if (!s.vanillaSpouse) {
-				ImGuiMCP::SeparatorText("Life together");
+			// 6. Earnings and meal (hidden for vanilla spouses)
+			if (!s.vanillaSpouse && (c.income || c.meals)) {
+				Spacing();
+				bool anyReady = false;
 				if (c.income) {
 					const auto gold = s.PendingIncome();
-					if (gold > 0) ImGuiMCP::TextColored(kGreen, "Store earnings waiting: %d gold", gold);
-					else ImGuiMCP::TextDisabled("No store earnings yet (%d gold per day)", c.incomePerDay);
+					if (gold > 0) {
+						anyReady = true;
+						TextColored(kGreen, "Earnings: %d gold waiting", gold);
+					} else {
+						ui::HelpText(fmt::format("Earnings: none yet ({} gold per day)", c.incomePerDay).c_str());
+					}
 				}
 				if (c.meals) {
-					if (s.MealReady()) ImGuiMCP::TextColored(kGreen, "A home-cooked meal is ready");
-					else ImGuiMCP::TextDisabled("Next meal in %.0f hours", s.HoursUntilMeal());
+					if (s.MealReady()) {
+						anyReady = true;
+						TextColored(kGreen, "Meal: ready");
+					} else {
+						ui::HelpText(fmt::format("Meal: in {:.0f} hours", s.HoursUntilMeal()).c_str());
+					}
 				}
-				ImGuiMCP::TextDisabled("Ask them in person to collect earnings or a meal.");
+				if (anyReady) {
+					ui::HelpText("Talk to them to collect.");
+				}
 			}
 
-			ImGuiMCP::SeparatorText("Divorce");
-			if (g_confirmDivorce != ref) {
-				if (ImGuiMCP::Button("Divorce...")) g_confirmDivorce = ref;
-			} else {
-				ImGuiMCP::TextColored(kRed, "End your marriage with %s?", s.name.c_str());
-				if (ImGuiMCP::Button("Yes, divorce")) {
-					Task([ref]() { Spouses::Get().Divorce(ref); });
-					g_confirmDivorce = 0;
-				}
-				ImGuiMCP::SameLine();
-				if (ImGuiMCP::Button("Cancel")) g_confirmDivorce = 0;
+			// 7. Divorce... -> shared modal
+			Spacing();
+			Separator();
+			if (Button("Divorce...", ImVec2{ 0.0f, 0.0f })) {
+				RequestConfirm(a_state, ConfirmKind::kDivorce, ref, s.name);
 			}
+			ui::Tip("Open a confirmation dialog to end this marriage.");
+			(void)em;
 		}
 
-		void DrawSpouses()
+		void DrawSpouses(ViewState& a_state)
 		{
 			const auto list = Spouses::Get().Snapshot();
 			if (list.empty()) {
-				ImGuiMCP::TextWrapped("You're not married yet. Wear an Amulet of Mara, court someone, and have Maramal hold the ceremony "
-				                      "at the Temple of Mara in Riften. You can marry as many people as you like.");
+				ui::HelpText("You're not married yet. Wear an Amulet of Mara, court someone, and have Maramal hold the ceremony "
+				             "at the Temple of Mara in Riften. You can marry as many people as you like.");
+				Spacing();
+				if (Button("Open Wedding tab")) {
+					a_state.openTab = kTabWedding;
+				}
 				return;
 			}
-			auto sel = g_selected.load();
+
+			auto sel = a_state.selectedSpouse;
 			if (std::ranges::none_of(list, [sel](const Spouse& s) { return s.refID == sel; })) {
 				sel = list.front().refID;
-				g_selected = sel;
+				a_state.selectedSpouse = sel;
 			}
-			ImGuiMCP::BeginChild("##list", ImVec2{ 360.0f, 0.0f }, ImGuiChildFlags_Border, 0);
-			if (ImGuiMCP::BeginTable("##spousetable", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit, ImVec2{ 0, 0 }, 0.0f)) {
-				ImGuiMCP::TableSetupColumn("Spouse", ImGuiTableColumnFlags_WidthStretch, 0.0f, 0);
-				ImGuiMCP::TableSetupColumn("##summon", ImGuiTableColumnFlags_WidthFixed, 64.0f, 0);
-				ImGuiMCP::TableSetupColumn("##goto", ImGuiTableColumnFlags_WidthFixed, 54.0f, 0);
-				for (auto& s : list) {
-					ImGuiMCP::TableNextRow(0, 0.0f);
-					ImGuiMCP::PushID(static_cast<int>(s.refID));
-					ImGuiMCP::TableNextColumn();
-					auto label = s.vanillaSpouse ? s.name + "  *" : s.name;
-					if ((!Config().homeLastChoiceWithSFF && s.sffLeftover) || s.newlywed) label += "  !";
-					if (ImGuiMCP::Selectable(label.c_str(), s.refID == sel, 0, ImVec2{ 0, 0 })) {
-						g_selected = s.refID;
-						g_confirmDivorce = 0;
+
+			const float em = GetFontSize();
+			const float availX = GetContentRegionAvail().x;
+			const float leftW = std::clamp(availX * 0.45f, em * 10.0f, em * 20.0f);
+			const bool showStatusCol = leftW >= em * 15.0f;
+
+			{
+				ui::ScopedCard leftCard("##spouse_list_card", ImVec2{ leftW, 0.0f });
+				if (leftCard) {
+					if (list.size() >= 6) {
+						SetNextItemWidth(-FLT_MIN);
+						InputTextWithHint("##spouseFilter", "Filter spouses...", a_state.spouseFilter, sizeof(a_state.spouseFilter), 0, nullptr, nullptr);
+						Spacing();
+					} else {
+						a_state.spouseFilter[0] = '\0';
 					}
-					const auto id = s.refID;
-					ImGuiMCP::TableNextColumn();
-					if (ImGuiMCP::SmallButton("Summon")) Task([id]() { Spouses::Get().Summon(id); });
-					if (ImGuiMCP::IsItemHovered(0)) ImGuiMCP::SetTooltip("Summon %s to you", s.name.c_str());
-					ImGuiMCP::TableNextColumn();
-					if (ImGuiMCP::SmallButton("Go to")) {
-						Close();
-						Task([id]() { Spouses::Get().TeleportTo(id); });
+
+					const int cols = showStatusCol ? 2 : 1;
+					if (BeginTable("##spousetable", cols, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_ScrollY, ImVec2{ 0.0f, 0.0f }, 0.0f)) {
+						TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch, 1.0f, 0);
+						if (showStatusCol) {
+							TableSetupColumn("Status", ImGuiTableColumnFlags_WidthStretch, 0.85f, 0);
+						}
+						TableHeadersRow();
+
+						const std::string_view filter{ a_state.spouseFilter };
+						for (const auto& s : list) {
+							if (!ContainsCaseInsensitive(s.name, filter)) continue;
+							const auto st = GetSpouseStatus(s);
+							TableNextRow(0, 0.0f);
+							PushID(static_cast<int>(s.refID));
+							TableNextColumn();
+							std::string label = showStatusCol ? s.name : (s.name + st.marker);
+							if (Selectable(label.c_str(), s.refID == sel, ImGuiSelectableFlags_SpanAllColumns, ImVec2{ 0.0f, 0.0f })) {
+								a_state.selectedSpouse = s.refID;
+								sel = s.refID;
+							}
+							// Row tooltip: full status, current home, and current location
+							const std::string homeLabel = s.homeFromSFF && Config().homeLastChoiceWithSFF
+								? "Slop Follower Framework home"
+								: (s.home == Home::kVanilla ? "Vanilla" : Forms::HomeName(s.home));
+							const std::string locLabel = s.loaded
+								? fmt::format("Nearby ({:.0f} units)", s.distance)
+								: (s.location.empty() ? std::string("Elsewhere") : s.location);
+							const std::string tip = st.text.empty()
+								? fmt::format("Home: {}\nLocation: {}", homeLabel, locLabel)
+								: fmt::format("Status: {}\nHome: {}\nLocation: {}", st.text, homeLabel, locLabel);
+							ui::Tip(tip.c_str());
+
+							if (showStatusCol) {
+								TableNextColumn();
+								if (!st.text.empty()) {
+									TextColored(st.color, "%s", st.text.c_str());
+								}
+							}
+							PopID();
+						}
+						EndTable();
 					}
-					if (ImGuiMCP::IsItemHovered(0)) ImGuiMCP::SetTooltip("Teleport to %s", s.name.c_str());
-					ImGuiMCP::PopID();
 				}
-				ImGuiMCP::EndTable();
 			}
-			ImGuiMCP::Separator();
-			ImGuiMCP::TextDisabled("%zu spouse%s", list.size(), list.size() == 1 ? "" : "s");
-			ImGuiMCP::TextDisabled("* vanilla  ! needs attention");
-			ImGuiMCP::EndChild();
-			ImGuiMCP::SameLine();
-			ImGuiMCP::BeginChild("##detail", ImVec2{ 0.0f, 0.0f }, ImGuiChildFlags_Border, 0);
-			for (auto& s : list) {
-				if (s.refID == sel) DrawSpouseDetail(s);
+
+			SameLine();
+
+			{
+				ui::ScopedCard detailCard("##spouse_detail_card", ImVec2{ 0.0f, 0.0f });
+				if (detailCard) {
+					for (const auto& s : list) {
+						if (s.refID == sel) {
+							DrawSpouseDetail(a_state, s);
+							break;
+						}
+					}
+				}
 			}
-			ImGuiMCP::EndChild();
 		}
 
-		// ---- Courtship tab ------------------------------------------------
-		void DrawCourtship()
+		// ---- Wedding tab --------------------------------------------------
+		void DrawNextStep(const CourtshipStatus& st)
 		{
-			const auto st = Courtship::Get().Status();
+			if (!st.vanillaUsed && st.vanillaAvailable) {
+				TextColored(kGreen, "Your next marriage is the normal vanilla one (Amulet of Mara, Maramal, the Temple of Mara).");
+			} else if (!st.vanillaUsed && !st.vanillaAvailable && st.spouseCount == 0 && st.fiance.empty()) {
+				TextColored(kYellow, "The vanilla courtship quest isn't running in this save, so this mod handles your first marriage too (no donation). "
+				                     "Wear an Amulet of Mara and talk to a marriage candidate.");
+			} else if (st.vanillaEngaged) {
+				TextColored(kYellow, "You're engaged the vanilla way: finish that wedding first.");
+			} else if (st.permission) {
+				TextColored(kGreen, "Maramal gave his blessing: wear an Amulet of Mara and propose to someone.");
+			} else {
+				TextWrapped("To marry again, ask Maramal at the Temple of Mara in Riften and donate %d gold (1000 for each spouse you have).", st.price);
+				if (!st.canRemarry && st.spouseCount == 0) {
+					ui::HelpText("No spouse found yet.");
+				}
+			}
+		}
+
+		void DrawGuestsRow(ViewState& a_state, const CourtshipStatus& st)
+		{
+			ui::Row("Guests");
+			Text("%zu invited", st.guests.size());
+			if (!st.guests.empty()) {
+				SameLine();
+				if (Button(a_state.showGuests ? "Hide###guest_view" : "View###guest_view")) {
+					a_state.showGuests = !a_state.showGuests;
+				}
+			}
+			SameLine();
+			if (Button("Guest settings")) {
+				a_state.openTab = kTabSettings;
+				a_state.openSection = kSecGuests;
+			}
+			ui::Tip("Jump to Settings -> Wedding Guests.");
+
+			if (a_state.showGuests && !st.guests.empty()) {
+				const float em = GetFontSize();
+				Indent(em * 1.2f);
+				for (const auto& [name, why] : st.guests) {
+					TextWrapped("- %s - %s", name.c_str(), why.c_str());
+				}
+				Unindent(em * 1.2f);
+			}
+		}
+
+		void DrawPlanner(ViewState& a_state, const CourtshipStatus& st, const CrosshairSnapshot& snap)
+		{
 			using S = Courtship::Stage;
 			const auto stage = static_cast<S>(st.stage);
 
-			ImGuiMCP::SeparatorText("Marrying again");
-			if (!st.vanillaUsed && st.vanillaAvailable) {
-				ImGuiMCP::TextColored(kGreen, "Your next marriage is the normal vanilla one (Amulet of Mara, Maramal, the Temple of Mara).");
-			} else if (!st.vanillaUsed && !st.vanillaAvailable && st.spouseCount == 0 && st.fiance.empty()) {
-				ImGuiMCP::TextColored(kYellow, "The vanilla courtship quest isn't running in this save, so this mod handles your first marriage too (no donation). "
-				                               "Wear an Amulet of Mara and talk to a marriage candidate.");
-			} else if (st.vanillaEngaged) {
-				ImGuiMCP::TextColored(kYellow, "You're engaged the vanilla way: finish that wedding first.");
-			} else if (!st.fiance.empty()) {
-				// engaged through this mod, see below
-			} else if (st.permission) {
-				ImGuiMCP::TextColored(kGreen, "Maramal gave his blessing: wear an Amulet of Mara and propose to someone.");
+			if (stage == S::kEngaged) {
+				TextColored(kPink, "Engaged to %s", st.fiance.c_str());
+				Spacing();
+
+				// Venue dropdown (+ Remove for custom venues)
+				int v = st.plannedVenue;
+				std::vector<const char*> names;
+				for (const auto& n : st.venues) names.push_back(n.c_str());
+				ui::Row("Venue");
+				if (Combo("##venue", &v, names.data(), static_cast<int>(names.size()), -1)) {
+					Task([v]() { Courtship::Get().SetPlannedVenue(v); });
+				}
+				ui::Tip("Add custom venues using the Mark Wedding Venue power at a safe spot facing where the altar should be.");
+				if (v > 0 && v < static_cast<int>(st.venues.size())) {
+					SameLine();
+					if (Button("Remove###rm_venue")) {
+						RequestConfirm(a_state, ConfirmKind::kRemoveVenue, 0, st.venues[static_cast<std::size_t>(v)], v);
+					}
+					ui::Tip("Remove this saved custom venue.");
+				}
+
+				// Officiant dropdown: Maramal, crosshair target (if valid), current custom officiant (if someone else)
+				struct OffChoice
+				{
+					RE::FormID  id;
+					std::string label;
+				};
+				std::vector<OffChoice> offChoices;
+				offChoices.push_back({ 0, "Maramal" });
+				int currentOff = 0;
+
+				if (st.officiantIsCustom && st.officiantID != 0) {
+					currentOff = static_cast<int>(offChoices.size());
+					offChoices.push_back({ st.officiantID, st.officiant });
+				}
+				if (snap.formID != 0 && snap.formID != st.officiantID) {
+					offChoices.push_back({ snap.formID, fmt::format("{} (crosshair)", snap.name) });
+				}
+
+				std::vector<const char*> offLabels;
+				for (const auto& o : offChoices) offLabels.push_back(o.label.c_str());
+				ui::Row("Officiant");
+				if (Combo("##officiant", &currentOff, offLabels.data(), static_cast<int>(offLabels.size()), -1)) {
+					const RE::FormID chosenID = offChoices[static_cast<std::size_t>(currentOff)].id;
+					Task([chosenID]() { Courtship::Get().SetOfficiant(chosenID); });
+				}
+				ui::Tip("Close this menu, look at an NPC with your crosshair, and reopen to pick them here. Non-Maramal officiants use their voice if available or silent subtitles.");
+
+				DrawGuestsRow(a_state, st);
+
+				Spacing();
+				if (Button("Arrange the wedding")) Task([]() { Courtship::Get().Arrange(); });
+				ui::Tip("Same as asking Maramal. The wedding is held from tomorrow and guests start walking there now.");
+				SameLine();
+				if (Button("Call off...")) {
+					RequestConfirm(a_state, ConfirmKind::kCallOff, 0, st.fiance);
+				}
+				ui::Tip("Call off your engagement.");
 			} else {
-				ImGuiMCP::TextWrapped("To marry again, ask Maramal at the Temple of Mara in Riften and donate %d gold (1000 for each spouse you have).", st.price);
-				if (!st.canRemarry && st.spouseCount == 0) ImGuiMCP::TextDisabled("No spouse found yet.");
+				// kArranged, kGathering, kCeremony: status first and most prominent
+				if (stage == S::kArranged) {
+					const float wait = st.ceremonyDay - GameDaysPassed();
+					if (wait > 0.0f) {
+						TextColored(kYellow, "Wedding with %s is in %.0f hours or later. Go to the venue then.", st.fiance.c_str(), wait * 24.0f);
+					} else {
+						TextColored(kYellow, "Today: go to the venue to marry %s.", st.fiance.c_str());
+					}
+				} else if (stage == S::kGathering) {
+					const int left = std::max(0, Config().guestWaitSeconds - static_cast<int>(st.waited));
+					TextColored(kYellow, "Guests arriving: %d of %zu. The ceremony starts when all are here, or in about %d s.",
+						st.guestsArrived, st.guests.size(), left);
+				} else if (stage == S::kCeremony) {
+					TextColored(kYellow, "The ceremony is under way.");
+				}
+				Spacing();
+				ui::Row("Venue");
+				TextWrapped("%s", st.venue.c_str());
+				ui::Row("Officiant");
+				TextWrapped("%s", st.officiant.c_str());
+				DrawGuestsRow(a_state, st);
+				Spacing();
+				if (Button("Call off...")) {
+					RequestConfirm(a_state, ConfirmKind::kCallOff, 0, st.fiance);
+				}
+				ui::Tip("Call off your engagement.");
+			}
+		}
+
+		void DrawWeddingBody(ViewState& a_state)
+		{
+			const auto st = Courtship::Get().Status();
+			const auto snap = GetCrosshairSnapshot();
+			using S = Courtship::Stage;
+			const auto stage = static_cast<S>(st.stage);
+
+			// Keep vanilla-engaged warning visible above planner if both are true
+			if (st.vanillaEngaged && !st.fiance.empty() && stage != S::kReception) {
+				TextColored(kYellow, "You're engaged the vanilla way: finish that wedding first.");
+				Spacing();
 			}
 
-			if (!st.fiance.empty()) {
-				ImGuiMCP::SeparatorText("Wedding planner");
-				ImGuiMCP::TextColored(kPink, "Engaged to %s", st.fiance.c_str());
-				if (stage == S::kEngaged) {
-					int v = st.plannedVenue;
-					std::vector<const char*> names;
-					for (auto& n : st.venues) names.push_back(n.c_str());
-					ImGuiMCP::SetNextItemWidth(320.0f);
-					if (ImGuiMCP::Combo("Venue", &v, names.data(), static_cast<int>(names.size()), -1)) {
-						Task([v]() { Courtship::Get().SetPlannedVenue(v); });
-					}
-					HelpMarker("Add venues with the Mark Wedding Venue power: stand where the couple should stand, facing where the altar should be, "
-					           "somewhere without hostiles nearby.");
-					if (v > 0) {
-						ImGuiMCP::SameLine();
-						if (ImGuiMCP::Button("Remove venue")) Task([v]() { Courtship::Get().ForgetVenue(v); });
-					}
-					ImGuiMCP::Text("Officiant: %s", st.officiant.c_str());
-					ImGuiMCP::SameLine();
-					if (ImGuiMCP::Button("Use NPC under crosshair")) Task([]() { Courtship::Get().SetOfficiantFromCrosshair(); });
-					if (st.officiantIsCustom) {
-						ImGuiMCP::SameLine();
-						if (ImGuiMCP::Button("Back to Maramal")) Task([]() { Courtship::Get().SetOfficiantMaramal(); });
-					}
-					HelpMarker("The vanilla ceremony lines are voiced for Maramal's voice. Another officiant says them with their voice where the game has it, "
-					           "otherwise as silent subtitles.");
-					ImGuiMCP::TextDisabled("Guests are chosen from the guest settings (Settings tab).");
-					if (ImGuiMCP::Button("Arrange the wedding")) Task([]() { Courtship::Get().Arrange(); });
-					HelpMarker("Same as asking Maramal. The wedding is held from tomorrow; the guests set off now and walk there.");
+			// Top block: only the current step inside a lifted dark card
+			PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.095f, 0.100f, 0.125f, 0.96f));
+			if (BeginChild("##wedding_card", ImVec2{ 0.0f, 0.0f }, ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY, 0)) {
+				if (stage == S::kReception) {
+					TextColored(kGreen, "Reception at %s", st.venue.c_str());
+					TextWrapped("Talk to %s to choose where you'll live, or speak with your guests. Leave the venue or end the reception when ready.",
+						st.receptionSpouse.empty() ? "your spouse" : st.receptionSpouse.c_str());
+					Spacing();
+					if (Button("End reception")) Task([]() { Courtship::Get().EndReception(); });
+				} else if (!st.fiance.empty()) {
+					DrawPlanner(a_state, st, snap);
 				} else {
-					ImGuiMCP::Text("Venue: %s   Officiant: %s", st.venue.c_str(), st.officiant.c_str());
-					if (stage == S::kArranged) {
-						const float wait = st.ceremonyDay - GameDaysPassed();
-						if (wait > 0.0f) ImGuiMCP::TextDisabled("The wedding is in %.0f hours or later. Go to the venue then.", wait * 24.0f);
-						else ImGuiMCP::TextColored(kYellow, "Today: go to the venue.");
-					} else if (stage == S::kGathering) {
-						const int left = std::max(0, Config().guestWaitSeconds - static_cast<int>(st.waited));
-						ImGuiMCP::TextColored(kYellow, "Guests arriving: %d of %zu. The ceremony starts when all are here, or in about %d s.", st.guestsArrived,
-							st.guests.size(), left);
-					} else if (stage == S::kCeremony) {
-						ImGuiMCP::TextColored(kYellow, "The ceremony is under way.");
-					}
+					DrawNextStep(st);
 				}
-				if (!st.guests.empty() && ImGuiMCP::TreeNode(fmt::format("Guests ({})", st.guests.size()).c_str())) {
-					for (auto& [name, why] : st.guests) ImGuiMCP::BulletText("%s - %s", name.c_str(), why.c_str());
-					ImGuiMCP::TreePop();
-				}
-				if (ImGuiMCP::Button("Call off the engagement")) Task([]() { Courtship::Get().ClearEngagement(true); });
-			} else if (stage == S::kReception) {
-				ImGuiMCP::SeparatorText("Wedding reception");
-				ImGuiMCP::TextColored(kGreen, "Reception at %s", st.venue.c_str());
-				ImGuiMCP::TextWrapped("Talk to %s to choose where you'll live, or speak with your guests. Leave the venue or end the reception when ready.",
-					st.receptionSpouse.empty() ? "your spouse" : st.receptionSpouse.c_str());
-				if (ImGuiMCP::Button("End reception")) Task([]() { Courtship::Get().EndReception(); });
 			}
-			ImGuiMCP::Spacing();
-			if (ImGuiMCP::Button("Add Amulet of Mara")) Task([]() { Courtship::Get().AddAmulet(); });
-			HelpMarker("Puts one vanilla Amulet of Mara in your inventory.");
-			ImGuiMCP::SameLine();
-			if (ImGuiMCP::Button("Summon Maramal")) Task([]() { Courtship::Get().SummonMaramal(); });
-			HelpMarker("Summons Maramal in front of you.");
-			if (!st.maramalFound) ImGuiMCP::TextColored(kRed, "Maramal not found: permission to marry again needs him.");
+			EndChild();
+			PopStyleColor(1);
 
-			ImGuiMCP::SeparatorText("Start over");
-			if (ImGuiMCP::Button("Mark NPC under crosshair as spouse")) {
-				Task([]() { Spouses::Get().MarkCrosshairAsSpouse(); });
-			}
-			HelpMarker("For a spouse the mod didn't detect (for example after a marriage made by another mod or a broken save). "
-			           "Look at them, open this window and press the button.");
-			const auto pending = Spouses::Get().PendingRelease();
-			if (!pending) {
-				if (ImGuiMCP::Button("Release all spouses and engagements...")) {
-					Task([]() { Spouses::Get().PrepareRelease(); });
-				}
-				HelpMarker("Ends every marriage and engagement the game knows about, without a relationship penalty, "
-				           "keeps them marriageable, and resets the vanilla marriage quests so you can start fresh.");
-			} else {
-				if (pending->empty()) {
-					ImGuiMCP::TextColored(kYellow, "No spouses or engagements found. Releasing only resets the vanilla marriage quests.");
-				} else {
-					ImGuiMCP::TextColored(kRed, "Release these %zu? Relationship ranks stay as they are.", pending->size());
-					for (auto& n : *pending) ImGuiMCP::BulletText("%s", n.c_str());
-				}
-				if (ImGuiMCP::Button("Yes, release all")) {
-					Task([]() { Spouses::Get().ReleaseAll(); });
-				}
-				ImGuiMCP::SameLine();
-				if (ImGuiMCP::Button("Cancel")) {
-					Task([]() { Spouses::Get().CancelRelease(); });
-				}
+			// Always available
+			Spacing();
+			if (Button("Add Amulet of Mara")) Task([]() { Courtship::Get().AddAmulet(); });
+			ui::Tip("Puts one vanilla Amulet of Mara in your inventory.");
+			SameLine();
+			if (Button("Summon Maramal")) Task([]() { Courtship::Get().SummonMaramal(); });
+			ui::Tip("Summons Maramal in front of you.");
+			if (!st.maramalFound) {
+				TextColored(kRed, "Maramal not found: permission to marry again needs him.");
 			}
 
-			ImGuiMCP::SeparatorText("Vanilla marriage");
-			{
-				ImGuiMCP::TextDisabled("Vanilla spouse: %s", st.finSpouse.empty() ? "none" : st.finSpouse.c_str());
-				static bool confirmReset = false;
-				if (!confirmReset) {
-					if (ImGuiMCP::Button("Reset the vanilla marriage...")) confirmReset = true;
-					HelpMarker("Resets the vanilla marriage quests completely, so your next marriage is done the normal vanilla way. "
-					           "A vanilla spouse stays married to you through this mod (divorce them in the Spouses tab if you want).");
-				} else {
-					ImGuiMCP::TextColored(kRed, "Reset the vanilla courtship, wedding and spouse quests?");
-					if (ImGuiMCP::Button("Yes, reset")) {
-						confirmReset = false;
-						Task([]() { Courtship::Get().ResetVanillaMarriage(); });
-					}
-					ImGuiMCP::SameLine();
-					if (ImGuiMCP::Button("Cancel##reset")) confirmReset = false;
-				}
-				static int pick = 0;
-				const auto spouses = Spouses::Get().Snapshot();
-				if (!spouses.empty() && ImGuiMCP::TreeNode("Before uninstalling")) {
-					std::vector<const char*> names;
-					for (auto& sp : spouses) names.push_back(sp.name.c_str());
-					pick = std::clamp(pick, 0, static_cast<int>(names.size()) - 1);
-					ImGuiMCP::SetNextItemWidth(240.0f);
-					ImGuiMCP::Combo("##handback", &pick, names.data(), static_cast<int>(names.size()), -1);
-					ImGuiMCP::SameLine();
-					if (ImGuiMCP::Button("Hand to vanilla marriage")) {
-						const auto ref = spouses[static_cast<std::size_t>(pick)].refID;
-						Task([ref]() { Spouses::Get().HandToVanilla(ref); });
-					}
-					HelpMarker("The vanilla marriage quest holds one spouse. The chosen spouse becomes the vanilla spouse; "
-					           "others stay married in name only after you uninstall.");
-					ImGuiMCP::TreePop();
-				}
-			}
-
-			ImGuiMCP::SeparatorText("Marry anyone");
-			auto& c = Config();
-			if (!c.marryAnyone) {
-				ImGuiMCP::TextDisabled("Turned off in Settings.");
-				return;
-			}
-			ImGuiMCP::TextWrapped("Make any adult NPC a marriage candidate. Look at them and press the hotkey (%s), or use the button with them under your crosshair. "
-			                      "Then court them normally.", Keys::ToString(c.marryAnyHotkey).c_str());
-			if (ImGuiMCP::Button("Make NPC under crosshair marriageable")) {
-				Task([]() { Spouses::Get().MarkCrosshairTarget(); });
-			}
+			// Marriage Candidates (N) - collapsed by default
+			Spacing();
 			const auto cands = Spouses::Get().MarriageableSnapshot();
-			if (cands.empty()) return;
-			ImGuiMCP::Spacing();
-			if (ImGuiMCP::BeginTable("cands", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders, ImVec2{ 0, 0 }, 0.0f)) {
-				ImGuiMCP::TableSetupColumn("Candidate", 0, 0.0f, 0);
-				ImGuiMCP::TableSetupColumn("##rm", ImGuiTableColumnFlags_WidthFixed, 90.0f, 0);
-				ImGuiMCP::TableHeadersRow();
-				for (auto& [id, name] : cands) {
-					ImGuiMCP::TableNextRow(0, 0.0f);
-					ImGuiMCP::TableNextColumn();
-					ImGuiMCP::Text("%s", name.c_str());
-					ImGuiMCP::TableNextColumn();
-					ImGuiMCP::PushID(static_cast<int>(id));
-					if (ImGuiMCP::Button("Remove")) Task([id]() { Spouses::Get().RemoveMarriageable(id); });
-					ImGuiMCP::PopID();
+			const auto candLabel = fmt::format("Marriage Candidates ({})###candidates", cands.size());
+			if (CollapsingHeader(candLabel.c_str(), 0)) {
+				auto& c = Config();
+				if (!c.marryAnyone) {
+					ui::HelpText("Turned off in Settings.");
+					SameLine();
+					if (Button("Open Settings")) {
+						a_state.openTab = kTabSettings;
+						a_state.openSection = kSecMarriage;
+					}
+				} else {
+					const bool hasTarget = snap.formID != 0;
+					const std::string btnLabel = hasTarget
+						? fmt::format("Add {}###add_cand", snap.name)
+						: std::string("Add NPC under crosshair###add_cand");
+					BeginDisabled(!hasTarget);
+					if (Button(btnLabel.c_str())) {
+						const RE::FormID id = snap.formID;
+						Task([id]() { Spouses::Get().MakeMarriageableByID(id); });
+					}
+					EndDisabled();
+					if (!hasTarget) {
+						ui::Tip("Close this menu, look at an NPC, then open it again.");
+					} else {
+						ui::Tip("Make this NPC a marriage candidate so you can court them with an Amulet of Mara.");
+					}
+
+					ui::HelpText(fmt::format("Hotkey: {}", Keys::ToString(c.marryAnyHotkey)).c_str());
+
+					if (!cands.empty()) {
+						Spacing();
+						const float em = GetFontSize();
+						if (BeginTable("##cands", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders, ImVec2{ 0.0f, 0.0f }, 0.0f)) {
+							TableSetupColumn("Candidate", ImGuiTableColumnFlags_WidthStretch, 1.0f, 0);
+							TableSetupColumn("##rm", ImGuiTableColumnFlags_WidthFixed, em * 5.5f, 0);
+							TableHeadersRow();
+							for (const auto& [id, name] : cands) {
+								TableNextRow(0, 0.0f);
+								TableNextColumn();
+								TextUnformatted(name.c_str());
+								TableNextColumn();
+								PushID(static_cast<int>(id));
+								if (Button("Remove")) Task([id]() { Spouses::Get().RemoveMarriageable(id); });
+								PopID();
+							}
+							EndTable();
+						}
+					}
 				}
-				ImGuiMCP::EndTable();
 			}
 		}
 
 		// ---- Settings tab -------------------------------------------------
-		void DrawSettings()
+		void DrawSettings(ViewState& a_state)
 		{
 			auto& c = Config();
-			ImGuiMCP::SeparatorText("Marriage");
-			ImGuiMCP::SetNextItemWidth(240.0f);
-			const char* ranks[] = { "Acquaintance", "Friend", "Confidant", "Ally", "Lover" };
-			if (ImGuiMCP::Combo("Spouse relationship rank", &c.spouseRelationshipRank, ranks, 5, -1)) SettingsChanged();
-			Check("Protect spouses", &c.protectSpouses, "Only you can kill them, like vanilla spouses.");
-			Check("Lover's Comfort from any spouse", &c.loversComfort, "Sleeping near any spouse gives Lover's Comfort.");
-			Check("Notifications", &c.notifications);
+			const float em = GetFontSize();
+			const float indentW = em * 1.25f;
 
-			ImGuiMCP::SeparatorText("Store earnings and meals");
-			Check("Store earnings", &c.income, "Each spouse earns gold you can ask for with the vanilla store line.");
-			ImGuiMCP::BeginDisabled(!c.income);
-			ImGuiMCP::SetNextItemWidth(240.0f);
-			if (ImGuiMCP::SliderInt("Gold per day", &c.incomePerDay, 0, 500, "%d", 0)) SettingsChanged();
-			ImGuiMCP::SetNextItemWidth(240.0f);
-			if (ImGuiMCP::SliderInt("Saved up for at most (days, 0 = no cap)", &c.incomeMaxDays, 0, 120, "%d", 0)) SettingsChanged();
-			Check("Only while living in one of your houses", &c.incomeOnlyInPlayerHouse);
-			ImGuiMCP::EndDisabled();
-			Check("Home-cooked meals", &c.meals);
-			ImGuiMCP::BeginDisabled(!c.meals);
-			ImGuiMCP::SetNextItemWidth(240.0f);
-			if (ImGuiMCP::SliderFloat("Hours between meals", &c.mealCooldownHours, 1.0f, 72.0f, "%.0f", 0)) SettingsChanged();
-			ImGuiMCP::EndDisabled();
-
-			ImGuiMCP::SeparatorText("Wedding guests");
-			Check("Invite guests", &c.guests, "Like vanilla: your friends, your fiance's friends, Dinya Balu and Briehl. "
-				"Once the wedding is arranged they walk to the venue and wait there; they go home afterwards.");
-			ImGuiMCP::BeginDisabled(!c.guests);
-			ImGuiMCP::SetNextItemWidth(240.0f);
-			if (ImGuiMCP::SliderInt("Friends from each side", &c.guestFriendsPerSide, 0, 10, "%d", 0)) SettingsChanged();
-			HelpMarker("Vanilla invites 3. Friends with the highest relationship rank come first.");
-			ImGuiMCP::EndDisabled();
-			ImGuiMCP::TextDisabled("Extra guests:");
-			Check("Your other spouses", &c.guestSpouses);
-			Check("Your followers and housecarls", &c.guestFollowers, "Current followers (including Slop Follower Framework) and housecarls assigned to you.");
-			Check("Your fiance's family", &c.guestFamily, "Relatives from the game's relationship data (parents, children, siblings, spouses, cousins, in-laws).");
-			Check("Members of your guilds and factions", &c.guestFactions,
-				"Groups you belong to: Companions, College of Winterhold, Thieves Guild, Dark Brotherhood, Blades, Imperial Legion, Stormcloaks, "
-				"Dawnguard or Volkihar.\nSolstheim groups once you stand well with them: Skaal (The Fate of the Skaal), Tel Mithryn (Old Friends), "
-				"Raven Rock (Served Cold), Thirsk Mead Hall (Retaking Thirsk).\nLeaders come first.");
-			ImGuiMCP::BeginDisabled(!c.guestFactions);
-			ImGuiMCP::SetNextItemWidth(240.0f);
-			if (ImGuiMCP::SliderInt("Members from each faction", &c.guestFactionEach, 0, 10, "%d", 0)) SettingsChanged();
-			ImGuiMCP::EndDisabled();
-			Check("Jarls and stewards where you are thane", &c.guestJarls, "The current jarl and steward of every hold where you are thane.");
-			ImGuiMCP::SetNextItemWidth(240.0f);
-			if (ImGuiMCP::SliderInt("Maximum guests (0 = no cap)", &c.guestMaxCount, 0, 46, "%d", 0)) SettingsChanged();
-			HelpMarker("Hard cap on total wedding guests across all enabled groups (0 = disabled). When set above 0, this overrides "
-				"'Limit guests to the number of seats' (per-group limits like Friends/Faction members still apply). "
-				"Overflow guests without a chair will sit on the ground.");
-			ImGuiMCP::SetNextItemWidth(240.0f);
-			if (ImGuiMCP::SliderInt("Wait for guests (seconds)", &c.guestWaitSeconds, 10, 900, "%d", 0)) SettingsChanged();
-			HelpMarker("On the wedding day the ceremony starts when every guest has arrived at the venue, or after this wait with whoever made it.");
-			ImGuiMCP::BeginDisabled(c.guestMaxCount > 0);
-			Check("Limit guests to the number of seats", &c.guestLimitToSeats,
-				"Only as many guests as the venue has seats (counted once the venue is loaded). Guests are taken in this order: your friends, "
-				"your fiance's friends, spouses, followers and housecarls, family, factions, jarls. Off: everyone comes and those without a seat sit on the ground.\n"
-				"(Overridden when Maximum guests is above 0.)");
-			ImGuiMCP::EndDisabled();
-
-			ImGuiMCP::SeparatorText("Homes");
-			Check("Only list houses I have a key for", &c.onlyOwnedHouses, "Hearthfire houses are always listed when Hearthfire is loaded.");
-
-			ImGuiMCP::SeparatorText("Divorce");
-			const char* dranks[] = { "Archnemesis", "Enemy", "Foe", "Rival", "Acquaintance", "Friend" };
-			int dr = std::clamp(c.divorceRelationshipRank + 4, 0, 5);
-			ImGuiMCP::SetNextItemWidth(240.0f);
-			if (ImGuiMCP::Combo("Relationship after divorce", &dr, dranks, 6, -1)) {
-				c.divorceRelationshipRank = dr - 4;
-				SettingsChanged();
+			// 6.1 Marriage
+			if (a_state.openSection == kSecMarriage) {
+				SetNextItemOpen(true, ImGuiCond_Always);
+				a_state.openSection = -1;
 			}
-			Check("They can be courted again later", &c.divorceKeepMarriageable);
+			if (CollapsingHeader("Marriage###sec_marriage", 0)) {
+				const char* ranks[] = { "Acquaintance", "Friend", "Confidant", "Ally", "Lover" };
+				ui::Row("Spouse relationship rank");
+				if (Combo("##spouse_rank", &c.spouseRelationshipRank, ranks, 5, -1)) SettingsChanged();
+				ui::Tip("Relationship rank given when you marry someone. Higher ranks unlock warmer dialogue.");
 
-			ImGuiMCP::SeparatorText("Marry anyone");
-			Check("Allow making any NPC a marriage candidate", &c.marryAnyone);
-			Check("Raise them to Friend if needed", &c.marryAnyoneRaiseToFriend, "Courtship dialogue usually needs at least Friend.");
+				Check("Protect spouses", &c.protectSpouses, "Only you can kill them, like vanilla spouses.");
+				Check("Lover's Comfort from any spouse", &c.loversComfort, "Sleeping near any spouse grants Lover's Comfort.");
+				Check("Spouses take off the Amulet of Mara", &c.removeMaraAmuletFromSpouses,
+					"For JaySerpa's Amulets of Mara: married spouses stop wearing the amulet.");
 
-			ImGuiMCP::SeparatorText("Compatibility");
-			Check("Spouses take off the Amulet of Mara", &c.removeMaraAmuletFromSpouses,
-				"For JaySerpa's Amulets of Mara: NPCs who are married to you stop wearing the amulet that marks them as available.");
-			Check("Last chosen home wins (Slop Follower Framework)", &c.homeLastChoiceWithSFF,
-				"For spouses who are also Slop Follower Framework followers. On: the home chosen last is used. "
-				"A custom home set in SFF replaces the marriage home when SFF dismisses them, if the marriage home was chosen before they joined SFF. "
-				"A marriage home chosen later replaces the SFF home right away; if you choose it while they're following, it replaces the SFF home when they're dismissed. "
-				"SFF isn't changed by this, so SFF's own window keeps showing its home name. "
-				"Off: SFF's custom home always wins while they're dismissed, and \"Send to marriage home\" sends them back.");
+				const char* dranks[] = { "Archnemesis", "Enemy", "Foe", "Rival", "Acquaintance", "Friend" };
+				int dr = std::clamp(c.divorceRelationshipRank + 4, 0, 5);
+				ui::Row("Relationship after divorce");
+				if (Combo("##divorce_rank", &dr, dranks, 6, -1)) {
+					c.divorceRelationshipRank = dr - 4;
+					SettingsChanged();
+				}
+				ui::Tip("Relationship rank assigned after a divorce.");
 
-			ImGuiMCP::SeparatorText("Interface");
-			ImGuiMCP::SetNextItemWidth(240.0f);
-			if (ImGuiMCP::SliderFloat("Window opacity", &c.windowOpacity, 0.2f, 1.0f, "%.2f", 0)) SettingsChanged();
-			KeyBind("Open this window", &c.menuHotkey);
-			KeyBind("Make crosshair NPC marriageable", &c.marryAnyHotkey);
+				Check("Can be courted again after divorce", &c.divorceKeepMarriageable,
+					"Keep divorced spouses eligible for courtship. Turn off to prevent re-courting them.");
+
+				Check("Allow making any NPC a candidate", &c.marryAnyone,
+					"Lets you mark adult NPCs as marriage candidates via the Wedding tab or hotkey.");
+				if (c.marryAnyone) {
+					Indent(indentW);
+					Check("Raise them to Friend if needed", &c.marryAnyoneRaiseToFriend,
+						"Raises marked candidates to at least Friend. Most courtship dialogue needs Friend rank.");
+					Unindent(indentW);
+				}
+			}
+
+			// 6.2 Home Life
+			if (a_state.openSection == kSecHomeLife) {
+				SetNextItemOpen(true, ImGuiCond_Always);
+				a_state.openSection = -1;
+			}
+			if (CollapsingHeader("Home Life###sec_homelife", 0)) {
+				Check("Only list houses I have a key for", &c.onlyOwnedHouses,
+					"Hides player houses you lack a key for. Hearthfire houses are always listed when Hearthfire is loaded.");
+				Check("Last chosen home wins (Slop Follower Framework)", &c.homeLastChoiceWithSFF,
+					"On: whichever home you set last wins (SFF UI still shows its own label). "
+					"Off: SFF's home always wins while dismissed; use 'Send to marriage home' to override.");
+
+				Check("Store earnings", &c.income, "Each spouse earns gold you can collect via the vanilla store line.");
+				if (c.income) {
+					Indent(indentW);
+					ui::Row("Gold per day");
+					if (SliderInt("##gold_per_day", &c.incomePerDay, 0, 500, "%d", 0)) SettingsChanged();
+					ui::Row("Saved up for at most (days)");
+					if (SliderInt("##income_max_days", &c.incomeMaxDays, 0, 120, "%d", 0)) SettingsChanged();
+					ui::Tip("0 means no cap on accumulated gold.");
+					Check("Only while living in one of your houses", &c.incomeOnlyInPlayerHouse,
+						"Spouses only earn store income while assigned to a player house.");
+					Unindent(indentW);
+				}
+
+				Check("Home-cooked meals", &c.meals, "Spouses can prepare a home-cooked meal for you.");
+				if (c.meals) {
+					Indent(indentW);
+					ui::Row("Hours between meals");
+					if (SliderFloat("##meal_hours", &c.mealCooldownHours, 1.0f, 72.0f, "%.0f", 0)) SettingsChanged();
+					Unindent(indentW);
+				}
+			}
+
+			// 6.3 Wedding Guests
+			if (a_state.openSection == kSecGuests) {
+				SetNextItemOpen(true, ImGuiCond_Always);
+				a_state.openSection = -1;
+			}
+			const auto guestHeader = c.guestMaxCount > 0
+				? fmt::format("Wedding Guests (max {})###guests", c.guestMaxCount)
+				: (c.guestLimitToSeats ? std::string("Wedding Guests (seats)###guests") : std::string("Wedding Guests (no limit)###guests"));
+			if (CollapsingHeader(guestHeader.c_str(), 0)) {
+				// Confirmed in Guests.cpp: c.guests controls Dinya Balu, Briehl, and friends from each side only.
+				Check("Invite friends", &c.guests,
+					"Invites Dinya Balu, Briehl, your friends, and your fiance's friends. Other guest groups below are independent.");
+				if (c.guests) {
+					Indent(indentW);
+					ui::Row("Friends from each side");
+					if (SliderInt("##friends_per_side", &c.guestFriendsPerSide, 0, 10, "%d", 0)) SettingsChanged();
+					ui::Tip("Vanilla invites 3. Highest relationship ranks come first.");
+					Unindent(indentW);
+				}
+
+				Check("Your other spouses", &c.guestSpouses, "Invites your existing spouses to the wedding.");
+				Check("Followers and housecarls", &c.guestFollowers,
+					"Invites current followers (including Slop Follower Framework) and assigned housecarls.");
+				Check("Fiance's family", &c.guestFamily,
+					"Invites relatives from the game's relationship data (parents, children, siblings, in-laws).");
+				Check("Guild and faction members", &c.guestFactions,
+					"Invites members of guilds and factions you belong to or stand well with (leaders first).");
+				if (c.guestFactions) {
+					Indent(indentW);
+					ui::Row("From each faction");
+					if (SliderInt("##faction_each", &c.guestFactionEach, 0, 10, "%d", 0)) SettingsChanged();
+					Unindent(indentW);
+				}
+				Check("Jarls and stewards where you are thane", &c.guestJarls,
+					"Invites the jarl and steward of every hold where you are thane.");
+
+				// 3-state Guest limit dropdown
+				if (c.guestMaxCount > 0) a_state.lastFixedGuestMax = std::clamp(c.guestMaxCount, 1, 46);
+				int limitMode = c.guestMaxCount > 0 ? 2 : (c.guestLimitToSeats ? 1 : 0);
+				const char* limitItems[] = { "No limit", "Number of seats", "Fixed number" };
+				ui::Row("Guest limit");
+				if (Combo("##guest_limit_mode", &limitMode, limitItems, 3, -1)) {
+					if (limitMode == 0) {
+						c.guestMaxCount = 0;
+						c.guestLimitToSeats = false;
+					} else if (limitMode == 1) {
+						c.guestMaxCount = 0;
+						c.guestLimitToSeats = true;
+					} else {
+						c.guestMaxCount = std::clamp(a_state.lastFixedGuestMax, 1, 46);
+					}
+					SettingsChanged();
+				}
+				ui::Tip("Caps total wedding guests across all enabled groups. Overflow guests without a chair sit on the ground.");
+
+				if (limitMode == 2) {
+					Indent(indentW);
+					ui::Row("Maximum guests");
+					if (SliderInt("##guest_max_fixed", &c.guestMaxCount, 1, 46, "%d", 0)) {
+						a_state.lastFixedGuestMax = c.guestMaxCount;
+						SettingsChanged();
+					}
+					Unindent(indentW);
+				}
+
+				ui::Row("Wait for guests (seconds)");
+				if (SliderInt("##guest_wait", &c.guestWaitSeconds, 10, 900, "%d", 0)) SettingsChanged();
+				ui::Tip("Ceremony starts once all guests arrive or after this wait with whoever made it.");
+			}
+
+			// 6.4 Interface & Hotkeys
+			if (a_state.openSection == kSecInterface) {
+				SetNextItemOpen(true, ImGuiCond_Always);
+				a_state.openSection = -1;
+			}
+			if (CollapsingHeader("Interface & Hotkeys###sec_interface", 0)) {
+				Check("Notifications", &c.notifications, "Show on-screen notifications for marriage events and actions.");
+				ui::Row("Window opacity");
+				if (SliderFloat("##win_opacity", &c.windowOpacity, 0.2f, 1.0f, "%.2f", 0)) SettingsChanged();
+				ui::Tip("Controls background opacity of the floating F8 window only.");
+
+				Spacing();
+				if (BeginTable("##keybinds", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg, ImVec2{ 0.0f, 0.0f }, 0.0f)) {
+					TableSetupColumn("Action", ImGuiTableColumnFlags_WidthStretch, 1.6f, 0);
+					TableSetupColumn("Key", ImGuiTableColumnFlags_WidthStretch, 1.0f, 0);
+					TableSetupColumn("Controls", ImGuiTableColumnFlags_WidthFixed, em * 8.0f, 0);
+					DrawKeyBindRow("Open this window", &c.menuHotkey);
+					DrawKeyBindRow("Make crosshair NPC marriageable", &c.marryAnyHotkey);
+					EndTable();
+				}
+			}
 		}
 
-		// ---- Compatibility tab ---------------------------------------------
-		void DrawCompat()
+		// ---- Tools tab ----------------------------------------------------
+		void DrawTools(ViewState& a_state)
 		{
 			const auto st = Courtship::Get().Status();
-			ImGuiMCP::SeparatorText("Requirements");
-			auto req = [](bool a_ok, const char* a_name, const char* a_why) {
-				ImGuiMCP::TextColored(a_ok ? kGreen : kRed, "%s %s", a_ok ? "OK     " : "MISSING", a_name);
-				if (!a_ok) {
-					ImGuiMCP::SameLine();
-					ImGuiMCP::TextDisabled("- %s", a_why);
-				}
+			const auto snap = GetCrosshairSnapshot();
+			const auto& f = Forms::Get();
+			const float em = GetFontSize();
+
+			// 8.1 Requirements & Load Order
+			SeparatorText("Requirements");
+			std::string okList;
+			auto addOk = [&](const char* name) {
+				if (!okList.empty()) okList += ", ";
+				okList += name;
 			};
-			req(Forms::Get().pluginLoaded, "SlopMultipleMarriages.esp", "enable it in your load order (dialogue and spouse factions)");
-			req(st.papyrusUtil, "PapyrusUtil", "needed to send spouses to a house");
-			req(Forms::Get().hearthFires, "Hearthfire", "optional; adds Lakeview, Windstad and Heljarchen as homes");
-			if (Forms::Get().sffManaged) {
-				ImGuiMCP::TextColored(kGreen, "OK      Slop Follower Framework (spouses can follow you)");
+			if (f.pluginLoaded) addOk("SlopMultipleMarriages.esp");
+			if (st.papyrusUtil) addOk("PapyrusUtil");
+			if (f.hearthFires) addOk("Hearthfire (optional)");
+			if (f.sffManaged) addOk("Slop Follower Framework");
+			if (!okList.empty()) {
+				TextColored(kGreen, "OK: %s", okList.c_str());
+			}
+			if (!f.pluginLoaded) {
+				TextColored(kRed, "MISSING: SlopMultipleMarriages.esp - enable it in your load order (dialogue and spouse factions).");
+			}
+			if (!st.papyrusUtil) {
+				TextColored(kRed, "MISSING: PapyrusUtil - needed to send spouses to a house.");
+			}
+			if (!f.hearthFires) {
+				ui::HelpText("Optional: Hearthfire not loaded (Lakeview, Windstad, and Heljarchen unavailable).");
+			}
+			if (f.sffManaged) {
 				if (Config().homeLastChoiceWithSFF) {
-					ImGuiMCP::TextColored(kGreen, "      home: last choice wins");
+					TextColored(kGreen, "SFF home priority: last choice wins.");
 				} else {
-					ImGuiMCP::TextColored(kGrey, "      home: SFF's home wins while dismissed");
+					ui::HelpText("SFF home priority: SFF's home wins while dismissed.");
 				}
 			}
 
-			ImGuiMCP::SeparatorText("Your load order");
+			Spacing();
+			SeparatorText("Load order");
 			const auto& list = Compat::Findings();
 			if (list.empty()) {
-				ImGuiMCP::TextColored(kGreen, "No other plugins touch the marriage quests or factions.");
-				return;
-			}
-			if (ImGuiMCP::BeginTable("compat", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders, ImVec2{ 0, 0 }, 0.0f)) {
-				ImGuiMCP::TableSetupColumn("Plugin", ImGuiTableColumnFlags_WidthFixed, 300.0f, 0);
-				ImGuiMCP::TableSetupColumn("Note", 0, 0.0f, 0);
-				ImGuiMCP::TableHeadersRow();
-				for (auto& x : list) {
-					ImGuiMCP::TableNextRow(0, 0.0f);
-					ImGuiMCP::TableNextColumn();
-					ImGuiMCP::TextColored(x.severity >= 2 ? kRed : x.severity == 1 ? kYellow : kGrey, "%s", x.plugin.c_str());
-					ImGuiMCP::TableNextColumn();
-					ImGuiMCP::TextWrapped("%s", x.what.c_str());
+				TextColored(kGreen, "No other plugins touch the marriage quests or factions.");
+			} else {
+				if (BeginTable("##compat", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders, ImVec2{ 0.0f, 0.0f }, 0.0f)) {
+					TableSetupColumn("Plugin", ImGuiTableColumnFlags_WidthStretch, 1.0f, 0);
+					TableSetupColumn("Severity", ImGuiTableColumnFlags_WidthFixed, em * 5.5f, 0);
+					TableSetupColumn("Note", ImGuiTableColumnFlags_WidthStretch, 1.6f, 0);
+					TableHeadersRow();
+					for (const auto& x : list) {
+						const ImVec4 col = x.severity >= 2 ? kRed : (x.severity == 1 ? kYellow : kGrey);
+						const char* sev = x.severity >= 2 ? "Conflict" : (x.severity == 1 ? "Check" : "Info");
+						TableNextRow(0, 0.0f);
+						TableNextColumn();
+						TextColored(col, "%s", x.plugin.c_str());
+						TableNextColumn();
+						TextColored(col, "%s", sev);
+						TableNextColumn();
+						TextWrapped("%s", x.what.c_str());
+					}
+					EndTable();
 				}
-				ImGuiMCP::EndTable();
 			}
-			ImGuiMCP::TextDisabled("Yellow: edits a vanilla marriage quest; usually fine, test a wedding. Red: likely conflict.");
+
+			// 8.2 Recovery (closed by default)
+			Spacing();
+			if (CollapsingHeader("Recovery###sec_recovery", 0)) {
+				const bool hasTarget = snap.formID != 0;
+				const std::string markLabel = hasTarget
+					? fmt::format("Mark {} as spouse###mark_spouse", snap.name)
+					: std::string("Mark NPC under crosshair as spouse###mark_spouse");
+				BeginDisabled(!hasTarget);
+				if (Button(markLabel.c_str())) {
+					const RE::FormID id = snap.formID;
+					Task([id]() { Spouses::Get().MarkAsSpouse(id); });
+				}
+				EndDisabled();
+				if (!hasTarget) {
+					ui::Tip("Close this menu, look at an NPC, then open it again.");
+				} else {
+					ui::Tip("For a spouse the mod missed (e.g., married by another mod or a broken save).");
+				}
+
+				if (Button("Release all spouses and engagements...")) {
+					RequestConfirm(a_state, ConfirmKind::kReleaseAll);
+				}
+				ui::Tip("Ends every marriage and engagement without relationship penalties and resets the vanilla quests.");
+
+				Spacing();
+				ui::HelpText(fmt::format("Vanilla spouse: {}", st.finSpouse.empty() ? "none" : st.finSpouse).c_str());
+				if (Button("Reset the vanilla marriage...")) {
+					RequestConfirm(a_state, ConfirmKind::kResetVanilla);
+				}
+				ui::Tip("Resets the vanilla marriage quests so your next marriage uses the vanilla flow.");
+			}
+
+			// 8.3 Before Uninstalling (closed by default, only when spouses exist)
+			const auto spouses = Spouses::Get().Snapshot();
+			if (!spouses.empty() && CollapsingHeader("Before Uninstalling###sec_uninstall", 0)) {
+				int pick = 0;
+				std::vector<const char*> names;
+				for (std::size_t i = 0; i < spouses.size(); ++i) {
+					names.push_back(spouses[i].name.c_str());
+					if (spouses[i].refID == a_state.handbackSpouse) pick = static_cast<int>(i);
+				}
+				a_state.handbackSpouse = spouses[static_cast<std::size_t>(pick)].refID;
+
+				ui::Row("Spouse");
+				if (Combo("##handback", &pick, names.data(), static_cast<int>(names.size()), -1)) {
+					a_state.handbackSpouse = spouses[static_cast<std::size_t>(pick)].refID;
+				}
+				ui::Tip("The vanilla marriage quest holds only one spouse after uninstall.");
+				SameLine();
+				if (Button("Hand to vanilla marriage...")) {
+					const auto& sp = spouses[static_cast<std::size_t>(pick)];
+					RequestConfirm(a_state, ConfirmKind::kHandToVanilla, sp.refID, sp.name);
+				}
+			}
 		}
 
-		void DrawContent()
+		// ---- Shared confirmation modal ------------------------------------
+		void DrawConfirmModal(ViewState& a_state)
+		{
+			auto& req = a_state.confirm;
+			if (req.openPending) {
+				req.openPending = false;
+				OpenPopup("###mm_confirm", 0);
+			}
+			if (req.kind == ConfirmKind::kNone) return;
+
+			std::string title;
+			switch (req.kind) {
+			case ConfirmKind::kDivorce:
+				title = fmt::format("Divorce {}?###mm_confirm", req.targetName);
+				break;
+			case ConfirmKind::kReleaseAll:
+				title = "Release all spouses and engagements?###mm_confirm";
+				break;
+			case ConfirmKind::kResetVanilla:
+				title = "Reset the vanilla marriage?###mm_confirm";
+				break;
+			case ConfirmKind::kCallOff:
+				title = req.targetName.empty()
+					? std::string("Call off the engagement?###mm_confirm")
+					: fmt::format("Call off engagement to {}?###mm_confirm", req.targetName);
+				break;
+			case ConfirmKind::kHandToVanilla:
+				title = fmt::format("Hand {} to vanilla marriage?###mm_confirm", req.targetName);
+				break;
+			case ConfirmKind::kRemoveVenue:
+				title = fmt::format("Remove venue \"{}\"?###mm_confirm", req.targetName);
+				break;
+			default:
+				title = "Confirm###mm_confirm";
+				break;
+			}
+
+			const float em = GetFontSize();
+			auto* vp = GetMainViewport();
+			if (vp) {
+				SetNextWindowPos(ImVec2{ vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f }, ImGuiCond_Appearing, ImVec2{ 0.5f, 0.5f });
+				const float w = std::clamp(vp->Size.x * 0.45f, em * 18.0f, em * 34.0f);
+				SetNextWindowSize(ImVec2{ w, 0.0f }, ImGuiCond_Appearing);
+			}
+
+			bool modalOpen = true;
+			if (BeginPopupModal(title.c_str(), &modalOpen, ImGuiWindowFlags_AlwaysAutoResize)) {
+				const auto& c = Config();
+				auto closeAndClear = [&]() {
+					if (req.kind == ConfirmKind::kReleaseAll) {
+						g_activeReleaseGen.store(0);
+						Task([]() { Spouses::Get().CancelRelease(); });
+					}
+					req = {};
+					CloseCurrentPopup();
+				};
+
+				switch (req.kind) {
+				case ConfirmKind::kDivorce: {
+					const char* rankStr = DivorceRankName(c.divorceRelationshipRank);
+					TextWrapped("This ends your marriage with %s. Their relationship becomes %s, and they %s be courted again later.",
+						req.targetName.c_str(), rankStr, c.divorceKeepMarriageable ? "can" : "cannot");
+					Spacing();
+					const RE::FormID targetID = req.targetID;
+					if (Button("Divorce")) {
+						Task([targetID]() {
+							if (Spouses::Get().IsSpouse(targetID)) {
+								Spouses::Get().Divorce(targetID);
+							}
+						});
+						closeAndClear();
+					}
+					SameLine();
+					if (Button("Cancel")) closeAndClear();
+					SetItemDefaultFocus();
+					break;
+				}
+				case ConfirmKind::kReleaseAll: {
+					const auto pending = (g_activeReleaseGen.load() == req.releaseGen)
+						? Spouses::Get().PendingRelease()
+						: std::nullopt;
+					if (!pending) {
+						TextColored(kYellow, "Checking...");
+						Spacing();
+						BeginDisabled(true);
+						Button("Release all");
+						EndDisabled();
+						SameLine();
+						if (Button("Cancel")) closeAndClear();
+						SetItemDefaultFocus();
+					} else if (pending->empty()) {
+						TextWrapped("No spouses or engagements were found. Closing cancels without making changes.");
+						Spacing();
+						if (Button("Close")) closeAndClear();
+						SetItemDefaultFocus();
+					} else {
+						TextColored(kRed, "Release these %zu? Relationship ranks stay as they are.", pending->size());
+						Spacing();
+						for (const auto& n : *pending) {
+							TextWrapped("- %s", n.c_str());
+						}
+						Spacing();
+						if (Button("Release all")) {
+							g_activeReleaseGen.store(0);
+							Task([]() { Spouses::Get().ReleaseAll(); });
+							req = {};
+							CloseCurrentPopup();
+						}
+						SameLine();
+						if (Button("Cancel")) closeAndClear();
+						SetItemDefaultFocus();
+					}
+					break;
+				}
+				case ConfirmKind::kResetVanilla: {
+					TextWrapped("Resets the vanilla courtship, wedding, and spouse quests so your next marriage uses the normal vanilla flow. "
+					            "An existing vanilla spouse stays married through this mod.");
+					Spacing();
+					if (Button("Reset")) {
+						Task([]() { Courtship::Get().ResetVanillaMarriage(); });
+						closeAndClear();
+					}
+					SameLine();
+					if (Button("Cancel")) closeAndClear();
+					SetItemDefaultFocus();
+					break;
+				}
+				case ConfirmKind::kCallOff: {
+					TextWrapped("Ends your engagement to %s and cancels any arranged ceremony and guest travel.",
+						req.targetName.empty() ? "your fiance" : req.targetName.c_str());
+					Spacing();
+					if (Button("Call off")) {
+						Task([]() { Courtship::Get().ClearEngagement(true); });
+						closeAndClear();
+					}
+					SameLine();
+					if (Button("Cancel")) closeAndClear();
+					SetItemDefaultFocus();
+					break;
+				}
+				case ConfirmKind::kHandToVanilla: {
+					TextWrapped("Hands %s over to the vanilla marriage quest before uninstalling. "
+					            "Other spouses will remain married in name only without this mod.", req.targetName.c_str());
+					Spacing();
+					const RE::FormID targetID = req.targetID;
+					if (Button("Hand over")) {
+						Task([targetID]() {
+							if (Spouses::Get().IsSpouse(targetID)) {
+								Spouses::Get().HandToVanilla(targetID);
+							}
+						});
+						closeAndClear();
+					}
+					SameLine();
+					if (Button("Cancel")) closeAndClear();
+					SetItemDefaultFocus();
+					break;
+				}
+				case ConfirmKind::kRemoveVenue: {
+					TextWrapped("Removes the saved custom venue \"%s\". This cannot be undone.", req.targetName.c_str());
+					Spacing();
+					const int idx = req.venueIndex;
+					const std::string expectedName = req.targetName;
+					if (Button("Remove")) {
+						Task([idx, expectedName]() {
+							const auto cur = Courtship::Get().Status();
+							if (idx > 0 && idx < static_cast<int>(cur.venues.size()) &&
+								cur.venues[static_cast<std::size_t>(idx)] == expectedName) {
+								Courtship::Get().ForgetVenue(idx);
+							}
+						});
+						closeAndClear();
+					}
+					SameLine();
+					if (Button("Cancel")) closeAndClear();
+					SetItemDefaultFocus();
+					break;
+				}
+				default:
+					closeAndClear();
+					break;
+				}
+
+				if (!modalOpen && req.kind != ConfirmKind::kNone) {
+					closeAndClear();
+				}
+				EndPopup();
+			} else if (req.kind != ConfirmKind::kNone && !req.openPending) {
+				// Modal closed externally (e.g. Escape)
+				if (req.kind == ConfirmKind::kReleaseAll) {
+					g_activeReleaseGen.store(0);
+					Task([]() { Spouses::Get().CancelRelease(); });
+				}
+				req = {};
+			}
+		}
+
+		// ---- Shared Content -----------------------------------------------
+		void DrawContent(ViewState& a_state)
 		{
 			PollBinder();
-			if (ImGuiMCP::BeginTabBar("##mmtabs", 0)) {
-				if (ImGuiMCP::BeginTabItem("Spouses", nullptr, 0)) { DrawSpouses(); ImGuiMCP::EndTabItem(); }
-				if (ImGuiMCP::BeginTabItem("Courtship", nullptr, 0)) { DrawCourtship(); ImGuiMCP::EndTabItem(); }
-				if (ImGuiMCP::BeginTabItem("Settings", nullptr, 0)) { DrawSettings(); ImGuiMCP::EndTabItem(); }
-				const auto n = std::ranges::count_if(Compat::Findings(), [](const Compat::Finding& x) { return x.severity >= 2; });
-				const auto label = n ? fmt::format("Compatibility ({})###compat", n) : std::string("Compatibility###compat");
-				if (ImGuiMCP::BeginTabItem(label.c_str(), nullptr, 0)) { DrawCompat(); ImGuiMCP::EndTabItem(); }
-				ImGuiMCP::EndTabBar();
+
+			const auto st = Courtship::Get().Status();
+			const auto& f = Forms::Get();
+			const auto conflictCount = std::ranges::count_if(Compat::Findings(), [](const Compat::Finding& x) { return x.severity >= 2; });
+			const bool missingRequired = !f.pluginLoaded || !st.papyrusUtil;
+
+			if (!a_state.autoTabChecked) {
+				a_state.autoTabChecked = true;
+				if (missingRequired || conflictCount > 0) {
+					a_state.openTab = kTabTools;
+				}
 			}
+
+			// Required-item missing banner above tab bar on every tab
+			if (missingRequired) {
+				std::string missing;
+				if (!f.pluginLoaded) missing += "SlopMultipleMarriages.esp";
+				if (!st.papyrusUtil) {
+					if (!missing.empty()) missing += ", ";
+					missing += "PapyrusUtil";
+				}
+				TextColored(kRed, "Missing: %s", missing.c_str());
+				SameLine();
+				if (SmallButton("Show")) {
+					a_state.openTab = kTabTools;
+				}
+				Spacing();
+			}
+
+			auto tabFlags = [&](int idx) -> ImGuiTabItemFlags {
+				return (a_state.openTab == idx) ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+			};
+
+			if (BeginTabBar("##mmtabs", 0)) {
+				const auto spousesCount = Spouses::Get().Count();
+				const auto spouseTabLabel = fmt::format("Spouses ({})###spouses", spousesCount);
+				if (BeginTabItem(spouseTabLabel.c_str(), nullptr, tabFlags(kTabSpouses))) {
+					if (a_state.openTab == kTabSpouses) a_state.openTab = -1;
+					DrawSpouses(a_state);
+					EndTabItem();
+				}
+
+				if (BeginTabItem("Wedding###wedding", nullptr, tabFlags(kTabWedding))) {
+					if (a_state.openTab == kTabWedding) a_state.openTab = -1;
+					DrawWeddingBody(a_state);
+					EndTabItem();
+				}
+
+				if (BeginTabItem("Settings###settings", nullptr, tabFlags(kTabSettings))) {
+					if (a_state.openTab == kTabSettings) a_state.openTab = -1;
+					DrawSettings(a_state);
+					EndTabItem();
+				}
+
+				const auto toolsLabel = conflictCount > 0
+					? fmt::format("Tools ({})###tools", conflictCount)
+					: std::string("Tools###tools");
+				if (BeginTabItem(toolsLabel.c_str(), nullptr, tabFlags(kTabTools))) {
+					if (a_state.openTab == kTabTools) a_state.openTab = -1;
+					DrawTools(a_state);
+					EndTabItem();
+				}
+
+				EndTabBar();
+			}
+
+			DrawConfirmModal(a_state);
 		}
 
-		void __stdcall RenderSection() { DrawContent(); }
+		void __stdcall RenderSection()
+		{
+			const auto now = std::chrono::steady_clock::now();
+			if (now - g_lastSectionFrame > std::chrono::milliseconds(250)) {
+				RequestCrosshairSnapshot();
+			}
+			g_lastSectionFrame = now;
+
+			ui::ScopedSlopDarkTheme theme(0.94f);
+			if (BeginChild("##smm_canvas", ImVec2{ 0.0f, 0.0f }, 0, 0)) {
+				DrawContent(g_sectionState);
+			}
+			EndChild();
+		}
 
 		void __stdcall RenderWindow()
 		{
-			auto* vp = ImGuiMCP::GetMainViewport();
-			ImGuiMCP::SetNextWindowPos(ImVec2{ vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f }, ImGuiCond_FirstUseEver, ImVec2{ 0.5f, 0.5f });
-			ImGuiMCP::SetNextWindowSize(ImVec2{ vp->Size.x * 0.5f, vp->Size.y * 0.6f }, ImGuiCond_FirstUseEver);
-			ImGuiMCP::SetNextWindowBgAlpha(Config().windowOpacity);
+			auto* vp = GetMainViewport();
+			SetNextWindowPos(ImVec2{ vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f }, ImGuiCond_FirstUseEver, ImVec2{ 0.5f, 0.5f });
+			SetNextWindowSize(ImVec2{ vp->Size.x * 0.5f, vp->Size.y * 0.6f }, ImGuiCond_FirstUseEver);
 			bool open = true;
-			if (ImGuiMCP::Begin("Slop Multiple Marriages##MM", &open, ImGuiWindowFlags_NoCollapse)) {
-				DrawContent();
+			{
+				ui::ScopedSlopDarkTheme theme(Config().windowOpacity);
+				if (Begin("Slop Multiple Marriages##MM", &open, ImGuiWindowFlags_NoCollapse)) {
+					DrawContent(g_windowState);
+				}
+				End();
 			}
-			ImGuiMCP::End();
 			if (!open && g_window) {
-				g_window->IsOpen = false;
-				g_bind = {};
-				g_confirmDivorce = 0;
+				Close();
 			}
 		}
 	}
@@ -671,11 +1455,24 @@ namespace MM::UI
 
 	bool IsBinding() { return g_bind.target != nullptr; }
 
+	void ClearCrosshairSnapshot()
+	{
+		std::scoped_lock l(g_crosshairLock);
+		g_crosshairSnapshot = {};
+	}
+
 	void Toggle()
 	{
 		if (g_window) {
 			g_window->IsOpen = !g_window->IsOpen;
-			if (!g_window->IsOpen) g_bind = {};
+			if (g_window->IsOpen) {
+				RequestCrosshairSnapshot();
+			} else {
+				g_bind = {};
+				g_windowState.confirm = {};
+				g_activeReleaseGen.store(0);
+				ClearCrosshairSnapshot();
+			}
 		}
 	}
 
@@ -684,7 +1481,9 @@ namespace MM::UI
 		if (g_window) {
 			g_window->IsOpen = false;
 			g_bind = {};
-			g_confirmDivorce = 0;
+			g_windowState.confirm = {};
+			g_activeReleaseGen.store(0);
+			ClearCrosshairSnapshot();
 		}
 	}
 }

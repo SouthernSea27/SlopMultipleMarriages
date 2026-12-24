@@ -1072,6 +1072,16 @@ namespace MM
 		marriageable_.erase(it);
 	}
 
+	void Spouses::MakeMarriageableByID(RE::FormID a_ref)
+	{
+		auto* actor = a_ref ? RE::TESForm::LookupByID<RE::Actor>(a_ref) : nullptr;
+		if (!actor) {
+			Notify("That NPC is no longer available.");
+			return;
+		}
+		MakeMarriageable(actor, true);
+	}
+
 	void Spouses::MarkCrosshairTarget()
 	{
 		auto* actor = CrosshairActor();
@@ -1106,6 +1116,22 @@ namespace MM
 			}
 		}
 		return out;
+	}
+
+	void Spouses::MarkAsSpouse(RE::FormID a_ref)
+	{
+		auto* actor = a_ref ? RE::TESForm::LookupByID<RE::Actor>(a_ref) : nullptr;
+		if (!actor || actor->IsPlayerRef() || actor->IsDead() || actor->IsChild()) {
+			Notify("That NPC can't be marked as a spouse.");
+			return;
+		}
+		std::scoped_lock l(lock_);
+		if (Find(actor->GetFormID())) {
+			Notify(fmt::format("{} is already listed as your spouse.", actor->GetDisplayFullName()));
+			return;
+		}
+		Register(actor);
+		logger::info("Marked {} [{:08X}] as spouse by hand", actor->GetDisplayFullName(), actor->GetFormID());
 	}
 
 	void Spouses::MarkCrosshairAsSpouse()

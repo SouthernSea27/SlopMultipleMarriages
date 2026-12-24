@@ -74,6 +74,7 @@ namespace
 			g_inGame = false;
 			MM::Util::SetInGame(false);
 			MM::Util::BumpLoadGeneration();
+			MM::UI::ClearCrosshairSnapshot();
 			break;
 		case SKSE::MessagingInterface::kPostLoadGame:
 		case SKSE::MessagingInterface::kNewGame:
@@ -111,6 +112,7 @@ namespace
 		MM::Events::ResetClaims();
 		MM::Spouses::Get().Revert();
 		MM::Courtship::Get().Revert();
+		MM::UI::ClearCrosshairSnapshot();
 	}
 }
 

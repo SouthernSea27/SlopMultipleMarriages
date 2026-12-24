@@ -180,6 +180,7 @@ namespace MM
 		const int shown = stage_ >= Stage::kArranged ? venue_ : st.plannedVenue;
 		if (shown >= 0 && shown < static_cast<int>(all.size())) st.venue = all[static_cast<std::size_t>(shown)].name;
 		if (auto* o = Officiant()) st.officiant = o->GetDisplayFullName();
+		st.officiantID = officiant_;
 		st.officiantIsCustom = officiant_ != 0;
 		st.maramalFound = Forms::Maramal() != nullptr;
 		st.papyrusUtil = Papyrus::HasPapyrusUtil();
@@ -396,6 +397,24 @@ namespace MM
 	{
 		std::scoped_lock l(lock_);
 		plannedVenue_ = std::clamp(a_index, 0, static_cast<int>(venues_.size()));
+	}
+
+	void Courtship::SetOfficiant(RE::FormID a_ref)
+	{
+		std::scoped_lock l(lock_);
+		if (a_ref == 0) {
+			officiant_ = 0;
+			RefreshStatus();
+			return;
+		}
+		auto* a = Ref(a_ref);
+		if (!a || a->IsPlayerRef() || a->IsDead() || a->IsChild() || a->GetFormID() == fiance_) {
+			Notify("That NPC can't officiate the wedding.");
+			return;
+		}
+		officiant_ = a->GetFormID();
+		RefreshStatus();
+		Notify(fmt::format("{} will lead the wedding.", a->GetDisplayFullName()));
 	}
 
 	void Courtship::SetOfficiantFromCrosshair()
