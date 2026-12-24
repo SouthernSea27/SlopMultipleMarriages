@@ -90,6 +90,7 @@ namespace MM
 		void DeleteGroundMarkersNow(const std::vector<RE::FormID>& a_ids);
 		void RetryPendingGroundCleanup();
 		void SpreadJammedGuests(const std::array<RE::TESObjectREFR*, 6>& a_m);
+		[[nodiscard]] std::vector<RE::FormID> ActiveSitters() const;
 		bool ResolveVenue(int a_index, std::array<RE::TESObjectREFR*, 6>& a_out) const;
 		[[nodiscard]] RE::Actor* Officiant() const;
 		[[nodiscard]] std::vector<Venue> AllVenues() const;   // temple first
@@ -123,6 +124,7 @@ namespace MM
 		bool                    closingSpeechDone_{ false };
 		bool                    receptionCelebrated_{ false };
 		bool                    groundMarkersPlaced_{ false };
+		bool                    venueAccessLogged_{ false };
 		std::size_t             venueRealSeats_{ 0 };
 		RE::NiPoint3            officiantLastPos_{};
 		int                     officiantStuckTicks_{ 0 };

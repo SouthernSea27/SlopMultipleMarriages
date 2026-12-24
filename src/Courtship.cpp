@@ -24,6 +24,8 @@ namespace MM
 		constexpr float kSeatRadius = 1500.0f;
 		constexpr float kGuestSitRadius = 700.0f;     // matches SMMGuestSitA/B package radius
 		constexpr float kMaxGroundHeightDelta = 40.0f;
+		constexpr float kMaxWaitOutsideHeightDelta = 200.0f;
+		constexpr float kAtDoorDistance = 1000.0f;
 		constexpr std::size_t kMaxGuests = 6 + Forms::Alias::GuestCount;
 
 		RE::Actor* Ref(RE::FormID a_id) { return a_id ? RE::TESForm::LookupByID<RE::Actor>(a_id) : nullptr; }
@@ -42,6 +44,128 @@ namespace MM
 			if (!ca || !cb) return 1e9f;
 			const bool sameSpace = ca == cb || (!ca->IsInteriorCell() && !cb->IsInteriorCell() && a->GetWorldspace() == b->GetWorldspace());
 			return sameSpace ? a->GetPosition().GetDistance(b->GetPosition()) : 1e9f;
+		}
+
+		struct EntryDoorInfo
+		{
+			RE::TESObjectREFR* interiorDoor{ nullptr };
+			RE::TESObjectREFR* exteriorDoor{ nullptr };
+			bool               locked{ false };
+			RE::TESKey*        key{ nullptr };
+		};
+
+		struct VenueAccessInfo
+		{
+			bool                       isInterior{ false };
+			bool                       isPublic{ true };
+			RE::TESForm*               owner{ nullptr };
+			bool                       isPlayerHouse{ false };
+			std::vector<EntryDoorInfo> exteriorDoors;
+			std::vector<EntryDoorInfo> allCheckedDoors;
+			std::size_t                lockedCount{ 0 };
+			std::size_t                keyDoorCount{ 0 };
+		};
+
+		void CheckDoorLock(RE::TESObjectREFR* a_door, bool& a_locked, RE::TESKey*& a_key)
+		{
+			if (!a_door) return;
+			if (auto* lk = a_door->GetLock()) {
+				if (lk->IsLocked()) a_locked = true;
+				if (lk->key && !a_key) a_key = lk->key;
+			}
+		}
+
+		// Shared load-door traversal (ExtraTeleport -> linkedDoor) used by both "Wait outside"
+		// and late-guest accessibility checks. Follows through a second interior cell if the
+		// venue interior does not lead directly to an exterior (guarded against cycles).
+		VenueAccessInfo InspectVenueAccess(RE::TESObjectCELL* a_cell)
+		{
+			VenueAccessInfo info;
+			if (!a_cell || !a_cell->IsInteriorCell()) return info;
+
+			info.isInterior = true;
+			info.isPublic = a_cell->cellFlags.all(RE::TESObjectCELL::Flag::kPublicArea);
+			info.owner = a_cell->GetOwner();
+			if (auto* loc = a_cell->GetLocation()) {
+				info.isPlayerHouse = loc->HasKeywordString("LocTypePlayerHouse");
+			}
+
+			std::unordered_set<RE::TESObjectCELL*> visited;
+			visited.insert(a_cell);
+			std::vector<RE::TESObjectCELL*> frontier{ a_cell };
+			constexpr int kMaxDepth = 2; // depth 0 = venue cell, depth 1 = adjacent interior cell
+
+			for (int depth = 0; depth < kMaxDepth && !frontier.empty(); ++depth) {
+				std::vector<RE::TESObjectCELL*> nextFrontier;
+				for (auto* cell : frontier) {
+					if (!cell) continue;
+					cell->ForEachReference([&](RE::TESObjectREFR* r) {
+						if (!r || r->IsDisabled()) return RE::BSContainer::ForEachResult::kContinue;
+						auto* xtel = r->extraList.GetByType<RE::ExtraTeleport>();
+						if (!xtel || !xtel->teleportData) return RE::BSContainer::ForEachResult::kContinue;
+						auto linked = xtel->teleportData->linkedDoor.get();
+						if (!linked) return RE::BSContainer::ForEachResult::kContinue;
+						auto* destCell = linked->GetParentCell();
+						if (destCell == cell) return RE::BSContainer::ForEachResult::kContinue;
+
+						EntryDoorInfo ed;
+						ed.interiorDoor = r;
+						ed.exteriorDoor = linked.get();
+						CheckDoorLock(r, ed.locked, ed.key);
+						CheckDoorLock(linked.get(), ed.locked, ed.key);
+
+						info.allCheckedDoors.push_back(ed);
+						if (!destCell || !destCell->IsInteriorCell()) {
+							info.exteriorDoors.push_back(ed);
+						} else if (depth + 1 < kMaxDepth && visited.insert(destCell).second) {
+							nextFrontier.push_back(destCell);
+						}
+						return RE::BSContainer::ForEachResult::kContinue;
+					});
+				}
+				if (!info.exteriorDoors.empty()) break;
+				frontier = std::move(nextFrontier);
+			}
+
+			const auto& countDoors = info.exteriorDoors.empty() ? info.allCheckedDoors : info.exteriorDoors;
+			for (const auto& d : countDoors) {
+				if (d.locked) ++info.lockedCount;
+				if (d.key) ++info.keyDoorCount;
+			}
+			return info;
+		}
+
+		bool GuestBlockedByDoors(RE::Actor* a_guest, const VenueAccessInfo& a_access)
+		{
+			const auto& doors = a_access.exteriorDoors.empty() ? a_access.allCheckedDoors : a_access.exteriorDoors;
+			if (!a_guest || doors.empty()) return false;
+			for (const auto& d : doors) {
+				const bool restricted = d.locked || d.key != nullptr;
+				if (!restricted) return false;
+				if (d.key && ItemCount(a_guest, d.key) > 0) return false;
+			}
+			return true;
+		}
+
+		bool GuestBlockedByPrivateCell(RE::Actor* a_guest, const VenueAccessInfo& a_access)
+		{
+			if (!a_guest || a_access.isPublic || !a_access.owner) return false;
+			if (a_access.owner == a_guest || a_access.owner == a_guest->GetActorBase()) return false;
+			if (auto* fac = a_access.owner->As<RE::TESFaction>()) {
+				if (FactionRank(a_guest, fac) >= 0) return false;
+			}
+			return true;
+		}
+
+		bool GuestWaitingAtDoor(RE::Actor* a_guest, const VenueAccessInfo& a_access)
+		{
+			if (!a_guest) return false;
+			for (const auto& d : a_access.exteriorDoors) {
+				if (d.exteriorDoor && Dist(a_guest, d.exteriorDoor) <= kAtDoorDistance) {
+					return true;
+				}
+			}
+			return false;
 		}
 
 		RE::BGSRefAlias* AliasByID(RE::TESQuest* a_q, std::uint32_t a_id)
@@ -246,6 +370,12 @@ namespace MM
 			ReleaseGuests();
 			officiant_ = 0;
 			Later(1000ms, []() { StopWeddingQuest(); });
+		}
+		if (Papyrus::HasPapyrusUtil()) {
+			for (auto* pkg : { f.guestSitAPkg, f.guestSitBPkg, f.guestStandAPkg, f.guestStandBPkg, f.followerWaitPkg }) {
+				if (pkg) Papyrus::CallStatic("ActorUtil", "RemoveAllPackageOverride", pkg);
+			}
+			logger::info("Cleared any leftover wedding follower package overrides");
 		}
 		waited_ = 0.0f;
 		arrived_ = 0;
@@ -751,13 +881,28 @@ namespace MM
 		logger::info("Placed {} ground-sit marker(s) for overflow wedding guests (requested {})", groundMarkers_.size(), a_count);
 	}
 
+	std::vector<RE::FormID> Courtship::ActiveSitters() const
+	{
+		std::vector<RE::FormID> out = guests_;
+		if (Config().weddingFollowerBehavior != 1) return out;
+		for (std::size_t i = 0; i < followerSteered_.size(); ++i) {
+			const auto id = followerSteered_[i];
+			const bool hasOwnSlot = (i < followerSlots_.size()) && (followerSlots_[i] != 0);
+			if (hasOwnSlot || std::ranges::find(out, id) == out.end()) {
+				if (std::ranges::find(out, id) == out.end()) out.push_back(id);
+			}
+		}
+		return out;
+	}
+
 	void Courtship::SpreadJammedGuests(const std::array<RE::TESObjectREFR*, 6>& a_m)
 	{
 		auto* cell = a_m[0] ? a_m[0]->GetParentCell() : nullptr;
 		if (!cell || !cell->IsAttached()) return;
+		const auto sitters = ActiveSitters();
 		std::vector<RE::Actor*> arrived;
 		std::vector<RE::Actor*> stuckStanding;
-		for (auto id : guests_) {
+		for (auto id : sitters) {
 			auto* g = Ref(id);
 			if (!g || !g->Is3DLoaded() || g->IsDead()) continue;
 			if (std::min(Dist(g, a_m[3]), Dist(g, a_m[4])) >= kGuestArrived) continue;
@@ -814,6 +959,7 @@ namespace MM
 		arrived_ = 0;
 		teleported_ = false;
 		readyNotified_ = false;
+		venueAccessLogged_ = false;
 		officiantLastPos_ = {};
 		officiantStuckTicks_ = 0;
 		guestLastPos_.clear();
@@ -840,14 +986,12 @@ namespace MM
 					}
 				}
 			}
-			const std::size_t extraSitFollowers = Config().weddingFollowerBehavior == 1 ? followerSteered_.size() : 0;
-			const std::size_t totalSitters = guests_.size() + extraSitFollowers;
+			const std::size_t totalSitters = ActiveSitters().size();
 			// If the venue has no reachable free chairs at all, place ground-sit markers immediately.
 			// Otherwise wait a few seconds during gathering so real seats are filled first.
 			if (!reusingMarkers && venueRealSeats_ == 0 && totalSitters > 0) {
 				PlaceGroundSitMarkers(m, totalSitters + 2);
-				for (auto id : guests_) Native::EvaluateSoon(id);
-				for (auto id : followerSteered_) Native::EvaluateSoon(id);
+				for (auto id : ActiveSitters()) Native::EvaluateSoon(id);
 			}
 		}
 		Notify(fmt::format("Your wedding day. The ceremony starts when the guests have arrived (at most {} seconds).", Config().guestWaitSeconds));
@@ -871,7 +1015,7 @@ namespace MM
 				lover->EvaluatePackage(true, false);
 			}
 			if (auto* cell = m[0] ? m[0]->GetParentCell() : nullptr; cell && cell->IsAttached()) {
-				for (auto id : guests_) {
+				for (auto id : ActiveSitters()) {
 					auto* g = Ref(id);
 					if (!g || !g->Is3DLoaded() || g->IsDead()) continue;
 					auto* st = g->AsActorState();
@@ -913,6 +1057,7 @@ namespace MM
 		waited_ = 0.0f;
 		teleported_ = false;
 		readyNotified_ = false;
+		venueAccessLogged_ = false;
 		officiantLastPos_ = {};
 		officiantStuckTicks_ = 0;
 		logger::info("Wedding put off: {}", a_why);
@@ -944,7 +1089,7 @@ namespace MM
 		if (activeFollowers.empty()) return;
 
 		const bool hasPU = Papyrus::HasPapyrusUtil();
-		constexpr std::int32_t kWeddingFollowerPri = 115;
+		constexpr std::int32_t kWeddingFollowerPri = 100;   // PapyrusUtil clamps priority to 0-100; sit=100, stand=99
 
 		if (mode == 1) {
 			// Sit as guests: place active followers into free Guest aliases (so SFF yields automatically)
@@ -986,21 +1131,12 @@ namespace MM
 		auto* cell = a_m[0] ? a_m[0]->GetParentCell() : nullptr;
 		RE::TESObjectREFR* outsideTarget = nullptr;
 		if (cell && cell->IsInteriorCell()) {
-			RE::TESObjectREFR* anyDoorDest = nullptr;
-			cell->ForEachReference([&](RE::TESObjectREFR* r) {
-				if (!r || r->IsDisabled()) return RE::BSContainer::ForEachResult::kContinue;
-				auto* xtel = r->extraList.GetByType<RE::ExtraTeleport>();
-				if (!xtel || !xtel->teleportData) return RE::BSContainer::ForEachResult::kContinue;
-				auto linked = xtel->teleportData->linkedDoor.get();
-				if (!linked || linked->GetParentCell() == cell) return RE::BSContainer::ForEachResult::kContinue;
-				if (!anyDoorDest) anyDoorDest = linked.get();
-				if (auto* destCell = linked->GetParentCell(); !destCell || !destCell->IsInteriorCell()) {
-					outsideTarget = linked.get();
-					return RE::BSContainer::ForEachResult::kStop;
-				}
-				return RE::BSContainer::ForEachResult::kContinue;
-			});
-			if (!outsideTarget) outsideTarget = anyDoorDest;
+			const auto access = InspectVenueAccess(cell);
+			if (!access.exteriorDoors.empty()) {
+				outsideTarget = access.exteriorDoors.front().exteriorDoor;
+			} else if (!access.allCheckedDoors.empty()) {
+				outsideTarget = access.allCheckedDoors.front().exteriorDoor;
+			}
 		}
 
 		const RE::NiPoint3 center = a_m[0]->GetPosition();
@@ -1039,10 +1175,32 @@ namespace MM
 				a->MoveTo(outsideTarget);
 			} else if (cell) {
 				const float lat = (static_cast<float>(waitIdx % 5) - 2.0f) * 90.0f;
-				const float depth = 1050.0f + static_cast<float>(waitIdx / 5) * 110.0f;
-				const RE::NiPoint3 desired = center + back * depth + right * lat;
-				const RE::NiPoint3 snapped = SnapToGround(cell, center, desired);
-				a->SetPosition(snapped, true);
+				const float baseDepth = 1050.0f + static_cast<float>(waitIdx / 5) * 110.0f;
+				const float tryDepths[] = { baseDepth, baseDepth - 250.0f, baseDepth - 450.0f, baseDepth + 200.0f };
+				const float tryLats[] = { lat, lat + 160.0f, lat - 160.0f };
+				RE::NiPoint3 chosen = SnapToGround(cell, center, center + back * baseDepth + right * lat);
+				bool foundSafe = std::abs(chosen.z - center.z) <= kMaxWaitOutsideHeightDelta;
+				if (!foundSafe) {
+					for (float d : tryDepths) {
+						for (float lOff : tryLats) {
+							const RE::NiPoint3 desired = center + back * d + right * lOff;
+							const RE::NiPoint3 snapped = SnapToGround(cell, center, desired);
+							if (std::abs(snapped.z - center.z) <= kMaxWaitOutsideHeightDelta) {
+								chosen = snapped;
+								foundSafe = true;
+								break;
+							}
+						}
+						if (foundSafe) break;
+					}
+				}
+				if (!foundSafe) {
+					const float clampedZ = std::clamp(chosen.z, center.z - kMaxWaitOutsideHeightDelta, center.z + kMaxWaitOutsideHeightDelta);
+					logger::warn("Wait outside: no ground within {:.0f} units Z of altar for {}; clamping Z {:.1f} -> {:.1f}",
+						kMaxWaitOutsideHeightDelta, RefLabel(a), chosen.z, clampedZ);
+					chosen.z = clampedZ;
+				}
+				a->SetPosition(chosen, true);
 			}
 			followerSteered_.push_back(id);
 			followerSlots_.push_back(slot);
@@ -1268,13 +1426,13 @@ namespace MM
 				if (static_cast<int>(waited_) % 5 == 0) {
 					SpreadJammedGuests(m);
 				}
-				const std::size_t extraSitFollowers = Config().weddingFollowerBehavior == 1 ? followerSteered_.size() : 0;
-				const std::size_t totalSitters = guests_.size() + extraSitFollowers;
+				const auto sitters = ActiveSitters();
+				const std::size_t totalSitters = sitters.size();
 				if (!groundMarkersPlaced_ && waited_ >= 5.0f && totalSitters > venueRealSeats_) {
 					// Real overflow beyond reachable free seats: place ground markers so extra guests can sit.
 					const std::size_t overflow = totalSitters - venueRealSeats_;
 					PlaceGroundSitMarkers(m, overflow + 2);
-					for (auto id : guests_) {
+					for (auto id : sitters) {
 						if (auto* g = Ref(id); g && g->Is3DLoaded()) {
 							auto* st = g->AsActorState();
 							if (!st || st->GetSitSleepState() == RE::SIT_SLEEP_STATE::kNormal) {
@@ -1282,18 +1440,10 @@ namespace MM
 							}
 						}
 					}
-					for (auto id : followerSteered_) {
-						if (auto* g = Ref(id); g && g->Is3DLoaded()) {
-							auto* st = g->AsActorState();
-							if (!st || st->GetSitSleepState() == RE::SIT_SLEEP_STATE::kNormal) {
-								g->EvaluatePackage(true, false);
-							}
-						}
-					}
-				} else if (waited_ >= 15.0f && static_cast<int>(waited_) % 5 == 0 && groundMarkers_.size() < guests_.size()) {
-					// Fallback for any arrived guests who stand still unseated across 2+ checks (~10 s), once per guest.
+				} else if (waited_ >= 15.0f && static_cast<int>(waited_) % 5 == 0 && groundMarkers_.size() < totalSitters) {
+					// Fallback for any arrived guests/followers who stand still unseated across 2+ checks (~10 s), once per actor.
 					std::vector<RE::Actor*> stuckUnseated;
-					for (auto id : guests_) {
+					for (auto id : sitters) {
 						if (groundFallbackGuests_.contains(id)) continue;
 						auto* g = Ref(id);
 						if (!g || !g->Is3DLoaded() || std::min(Dist(g, m[3]), Dist(g, m[4])) >= kGuestArrived) continue;
@@ -1304,7 +1454,7 @@ namespace MM
 						}
 					}
 					if (!stuckUnseated.empty()) {
-						const auto targetCount = std::min(guests_.size(), groundMarkers_.size() + stuckUnseated.size());
+						const auto targetCount = std::min(totalSitters, groundMarkers_.size() + stuckUnseated.size());
 						PlaceGroundSitMarkers(m, targetCount);
 						for (auto* g : stuckUnseated) {
 							groundFallbackGuests_.insert(g->GetFormID());
@@ -1336,24 +1486,132 @@ namespace MM
 						officiant->MoveTo(m[1]);
 						officiant->EvaluatePackage(true, false);
 					}
-					// Move any invited guests who couldn't reach the venue (e.g. locked/private player houses like Honeyside).
+					// Move late guests ONLY for custom interior venues (never Temple or outdoors)
+					// and only when the guest is blocked (locked/key door, private cell, or waiting at the door).
+					auto* venueCell = m[0] ? m[0]->GetParentCell() : nullptr;
+					const bool customInterior = venue_ != 0 && venueCell && venueCell->IsInteriorCell();
 					int movedGuests = 0;
-					for (std::size_t gi = 0; gi < guests_.size(); ++gi) {
-						auto* g = Ref(guests_[gi]);
-						if (!g || g->IsDead() || g->IsDisabled() || g->IsInCombat()) continue;
-						if (std::min(Dist(g, m[3]), Dist(g, m[4])) < kGuestArrived) continue;
-						auto* side = (gi % 2 == 0) ? m[3] : m[4];
-						g->MoveTo(side);
-						g->EvaluatePackage(true, false);
-						++movedGuests;
+					if (customInterior) {
+						const auto access = InspectVenueAccess(venueCell);
+						if (!venueAccessLogged_) {
+							venueAccessLogged_ = true;
+							const std::string ownerStr = access.owner
+								? fmt::format("{:08X} ({})", access.owner->GetFormID(),
+									access.owner->GetName() && *access.owner->GetName() ? access.owner->GetName() : "?")
+								: "none";
+							logger::info("Venue access check: doors={} (exterior={}), locked={}, keyDoors={}, public={}, owner={}, LocTypePlayerHouse={}",
+								access.allCheckedDoors.size(), access.exteriorDoors.size(), access.lockedCount, access.keyDoorCount,
+								access.isPublic, ownerStr, access.isPlayerHouse);
+						}
+
+						const RE::NiPoint3 center = m[0]->GetPosition();
+						const RE::NiPoint3 sideA = m[3]->GetPosition();
+						const RE::NiPoint3 sideB = m[4]->GetPosition();
+						const RE::NiPoint3 mid = (sideA + sideB) * 0.5f;
+						RE::NiPoint3 back{ mid.x - center.x, mid.y - center.y, 0.0f };
+						if (const float len = std::hypot(back.x, back.y); len > 10.0f) {
+							back.x /= len;
+							back.y /= len;
+						} else {
+							const float ang = m[0]->GetAngleZ();
+							back = { -std::sin(ang), -std::cos(ang), 0.0f };
+						}
+						const RE::NiPoint3 right{ back.y, -back.x, 0.0f };
+
+						std::vector<RE::NiPoint3> usedSpots;
+						const RE::NiPoint3 keepClear[4] = { center, m[1]->GetPosition(), m[2]->GetPosition(), m[5]->GetPosition() };
+						auto dist2D = [](const RE::NiPoint3& p, const RE::NiPoint3& q) {
+							return std::hypot(p.x - q.x, p.y - q.y);
+						};
+						auto pickSpreadSpot = [&](RE::TESObjectREFR* a_side, bool a_isSideA) -> RE::NiPoint3 {
+							const RE::NiPoint3 origin = a_side->GetPosition();
+							if (!venueCell->IsAttached()) return origin;
+
+							// Prefer unused ground markers closest to this side marker.
+							const RE::NiPoint3* bestMarker = nullptr;
+							RE::NiPoint3 bestMarkerPos{};
+							float bestDist = 1e9f;
+							for (auto gmID : groundMarkers_) {
+								auto* gm = RE::TESForm::LookupByID<RE::TESObjectREFR>(gmID);
+								if (!gm) continue;
+								const RE::NiPoint3 gp = gm->GetPosition();
+								bool taken = false;
+								for (const auto& up : usedSpots) {
+									if (dist2D(gp, up) < 65.0f) { taken = true; break; }
+								}
+								if (taken) continue;
+								const float d = dist2D(gp, origin);
+								if (d < bestDist) {
+									bestDist = d;
+									bestMarkerPos = gp;
+									bestMarker = &bestMarkerPos;
+								}
+							}
+							if (bestMarker) {
+								usedSpots.push_back(*bestMarker);
+								return *bestMarker;
+							}
+
+							constexpr float kStep = 95.0f;
+							constexpr float kRowOffsets[] = { 0.0f, 1.0f, -1.0f, 2.0f, -2.0f, 3.0f, -3.0f };
+							constexpr float kColOffsets[] = { 0.0f, 1.0f, -1.0f, 2.0f, -2.0f, 3.0f, -3.0f };
+							const float sign = a_isSideA ? 1.0f : -1.0f;
+							for (float rOff : kRowOffsets) {
+								for (float cOff : kColOffsets) {
+									const float stagger = (static_cast<int>(rOff) & 1) ? 0.5f * kStep : 0.0f;
+									const RE::NiPoint3 desired = origin + back * (rOff * kStep) + right * (sign * (cOff * kStep + stagger));
+									const RE::NiPoint3 snapped = SnapToGround(venueCell, origin, desired);
+									if (std::abs(snapped.z - origin.z) > kMaxGroundHeightDelta) continue;
+									if (dist2D(snapped, origin) > 620.0f) continue;
+									bool blocked = false;
+									for (const auto& kc : keepClear) {
+										if (dist2D(snapped, kc) < 130.0f) { blocked = true; break; }
+									}
+									if (blocked) continue;
+									for (const auto& up : usedSpots) {
+										if (dist2D(snapped, up) < 75.0f) { blocked = true; break; }
+									}
+									if (!blocked) {
+										usedSpots.push_back(snapped);
+										return snapped;
+									}
+								}
+							}
+							usedSpots.push_back(origin);
+							return origin;
+						};
+
+						for (std::size_t gi = 0; gi < guests_.size(); ++gi) {
+							auto* g = Ref(guests_[gi]);
+							if (!g || g->IsDead() || g->IsDisabled() || g->IsInCombat()) continue;
+							if (std::min(Dist(g, m[3]), Dist(g, m[4])) < kGuestArrived) continue;
+
+							const char* rule = nullptr;
+							if (GuestBlockedByDoors(g, access)) rule = "locked";
+							else if (GuestBlockedByPrivateCell(g, access)) rule = "private";
+							else if (GuestWaitingAtDoor(g, access)) rule = "at_door";
+							if (!rule) continue;
+
+							bool isSideA = (gi % 2 == 0);
+							if (gi < guestSlots_.size()) {
+								const auto slot = guestSlots_[gi];
+								if (std::ranges::find(Forms::Alias::WitnessA, slot) != std::end(Forms::Alias::WitnessA)) isSideA = true;
+								else if (std::ranges::find(Forms::Alias::WitnessB, slot) != std::end(Forms::Alias::WitnessB)) isSideA = false;
+							}
+							auto* side = isSideA ? m[3] : m[4];
+							const RE::NiPoint3 spot = pickSpreadSpot(side, isSideA);
+							g->MoveTo(side);
+							if (venueCell->IsAttached()) g->SetPosition(spot, true);
+							g->EvaluatePackage(true, false);
+							logger::info("Moved late guest {} to venue (rule={}, side={})", RefLabel(g), rule, isSideA ? "A" : "B");
+							++movedGuests;
+						}
 					}
 					if (movedGuests > 0) {
 						logger::info("Moved {} unarrived guest(s) to the venue after the wait", movedGuests);
-						const std::size_t extraSit = Config().weddingFollowerBehavior == 1 ? followerSteered_.size() : 0;
-						const std::size_t totalSit = guests_.size() + extraSit;
-						if (!groundMarkersPlaced_ && totalSit > venueRealSeats_) {
-							PlaceGroundSitMarkers(m, totalSit - venueRealSeats_ + 2);
-							for (auto id : guests_) Native::EvaluateSoon(id);
+						if (!groundMarkersPlaced_ && totalSitters > venueRealSeats_) {
+							PlaceGroundSitMarkers(m, totalSitters - venueRealSeats_ + 2);
+							for (auto id : sitters) Native::EvaluateSoon(id);
 						}
 					}
 				}
@@ -1498,7 +1756,12 @@ namespace MM
 		const RE::NiPoint3 right{ std::cos(a), -std::sin(a), 0.0f };
 		const RE::NiPoint3 base = player->GetPosition();
 		RE::NiPoint3 center = SnapToGround(cell, base, base + fwd * 200.0f);
-		if (std::abs(center.z - base.z) > 120.0f) center.z = base.z;
+		if (std::abs(center.z - base.z) > 120.0f) {
+			logger::info("MarkVenue rejected: center marker Z delta {:.1f} exceeds 120 units (baseZ={:.1f}, centerZ={:.1f})",
+				center.z - base.z, base.z, center.z);
+			Notify("This ground is too steep or uneven for a wedding venue.");
+			return;
+		}
 		struct Spot { RE::NiPoint3 pos; float angle; bool fromBase; };
 		const Spot spots[6] = {
 			{ center, a, false },                                             // center (altar)
@@ -1508,6 +1771,18 @@ namespace MM
 			{ center - fwd * 320.0f + right * 140.0f, a, false },             // guests, fiancé's side
 			{ center - fwd * 70.0f - right * 55.0f, a, true },                // player
 		};
+		RE::NiPoint3 resolved[6]{};
+		resolved[0] = center;
+		for (std::size_t i = 1; i < 6; ++i) {
+			const RE::NiPoint3 pos = SnapToGround(cell, spots[i].fromBase ? base : center, spots[i].pos);
+			if (std::abs(pos.z - base.z) > 120.0f) {
+				logger::info("MarkVenue rejected: marker {} Z delta {:.1f} exceeds 120 units (baseZ={:.1f}, posZ={:.1f})",
+					i, pos.z - base.z, base.z, pos.z);
+				Notify("This ground is too steep or uneven for a wedding venue.");
+				return;
+			}
+			resolved[i] = pos;
+		}
 		Venue v;
 		v.name = name;
 		std::vector<RE::NiPointer<RE::TESObjectREFR>> placed;
@@ -1521,10 +1796,8 @@ namespace MM
 				Notify("Couldn't mark the venue here.");
 				return;
 			}
-			RE::NiPoint3 pos = (i == 0) ? center : SnapToGround(cell, spots[i].fromBase ? base : center, spots[i].pos);
-			if (std::abs(pos.z - base.z) > 120.0f) pos.z = base.z;
 			ref->data.angle = RE::NiPoint3{ 0.0f, 0.0f, spots[i].angle };
-			ref->SetPosition(pos);
+			ref->SetPosition(resolved[i]);
 			v.markers[i] = ref->GetFormID();
 			placed.push_back(std::move(ref));
 		}
@@ -1717,6 +1990,7 @@ namespace MM
 		closingSpeechDone_ = false;
 		receptionCelebrated_ = false;
 		groundMarkersPlaced_ = false;
+		venueAccessLogged_ = false;
 		venueRealSeats_ = 0;
 		officiantLastPos_ = {};
 		officiantStuckTicks_ = 0;
