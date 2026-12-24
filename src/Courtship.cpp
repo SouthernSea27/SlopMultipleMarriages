@@ -161,7 +161,16 @@ namespace MM
 		{
 			if (!a_guest) return false;
 			for (const auto& d : a_access.exteriorDoors) {
-				if (d.exteriorDoor && Dist(a_guest, d.exteriorDoor) <= kAtDoorDistance) {
+				if (!d.exteriorDoor) continue;
+				float dist = Dist(a_guest, d.exteriorDoor);
+				if (dist > kAtDoorDistance && (!a_guest->GetParentCell() || !d.exteriorDoor->GetParentCell())) {
+					auto* wg = a_guest->GetWorldspace();
+					auto* wd = d.exteriorDoor->GetWorldspace();
+					if (wg && wd && wg == wd) {
+						dist = a_guest->GetPosition().GetDistance(d.exteriorDoor->GetPosition());
+					}
+				}
+				if (dist <= kAtDoorDistance) {
 					return true;
 				}
 			}
@@ -376,6 +385,31 @@ namespace MM
 				if (pkg) Papyrus::CallStatic("ActorUtil", "RemoveAllPackageOverride", pkg);
 			}
 			logger::info("Cleared any leftover wedding follower package overrides");
+		}
+		if (stage_ >= Stage::kArranged && f.weddingQuest && Running(f.weddingQuest)) {
+			const std::unordered_set<RE::FormID> invitedGuests(guests_.begin(), guests_.end());
+			std::size_t cleared = 0;
+			auto clearStale = [&](std::uint32_t a_aliasId, bool a_onlyIfNotInvited) {
+				auto* refAlias = AliasByID(f.weddingQuest, a_aliasId);
+				if (!refAlias) return;
+				auto* actor = refAlias->GetActorReference();
+				if (!actor) return;
+				const auto id = actor->GetFormID();
+				if (a_onlyIfNotInvited && invitedGuests.contains(id)) return;
+				Papyrus::CallAliasMethod(refAlias, "ReferenceAlias", "Clear");
+				if (!invitedGuests.contains(id)) SetRank(actor, f.guestFaction, -1);
+				Native::EvaluateSoon(id);
+				++cleared;
+			};
+			for (std::uint32_t id = Forms::Alias::GuestFirst; id < Forms::Alias::GuestFirst + Forms::Alias::GuestCount; ++id) {
+				clearStale(id, true);
+			}
+			for (std::uint32_t id = Forms::Alias::FollowerWaitFirst; id < Forms::Alias::FollowerWaitFirst + Forms::Alias::FollowerWaitCount; ++id) {
+				clearStale(id, false);
+			}
+			if (cleared > 0) {
+				logger::info("Cleared {} stale follower wedding alias(es) on load", cleared);
+			}
 		}
 		waited_ = 0.0f;
 		arrived_ = 0;
@@ -1519,6 +1553,13 @@ namespace MM
 						const RE::NiPoint3 right{ back.y, -back.x, 0.0f };
 
 						std::vector<RE::NiPoint3> usedSpots;
+						for (auto id : sitters) {
+							auto* s = Ref(id);
+							if (!s || s->IsDead() || s->IsDisabled()) continue;
+							if (std::min(Dist(s, m[3]), Dist(s, m[4])) < kGuestArrived) {
+								usedSpots.push_back(s->GetPosition());
+							}
+						}
 						const RE::NiPoint3 keepClear[4] = { center, m[1]->GetPosition(), m[2]->GetPosition(), m[5]->GetPosition() };
 						auto dist2D = [](const RE::NiPoint3& p, const RE::NiPoint3& q) {
 							return std::hypot(p.x - q.x, p.y - q.y);
@@ -1590,6 +1631,7 @@ namespace MM
 							if (GuestBlockedByDoors(g, access)) rule = "locked";
 							else if (GuestBlockedByPrivateCell(g, access)) rule = "private";
 							else if (GuestWaitingAtDoor(g, access)) rule = "at_door";
+							else if (access.isPlayerHouse) rule = "player_house";
 							if (!rule) continue;
 
 							bool isSideA = (gi % 2 == 0);
