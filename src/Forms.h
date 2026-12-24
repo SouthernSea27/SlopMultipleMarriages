@@ -28,7 +28,14 @@ namespace MM::Forms
 		inline constexpr RE::FormID VanillaSpouseFaction = 0x815;
 		inline constexpr RE::FormID OwnBreezehome = 0x816;   // .. 0x81A: Honeyside, Proudspire, Vlindrel, Hjerim
 		inline constexpr RE::FormID WeddingScene = 0x820;
+		inline constexpr RE::FormID OfficiantTravelPkg = 0x821;
+		inline constexpr RE::FormID LoverTravelPkg = 0x822;
 		inline constexpr RE::FormID ForceGreetPkg = 0x824;
+		inline constexpr RE::FormID GuestSitAPkg = 0x825;
+		inline constexpr RE::FormID GuestSitBPkg = 0x826;
+		inline constexpr RE::FormID GuestStandAPkg = 0x827;
+		inline constexpr RE::FormID GuestStandBPkg = 0x828;
+		inline constexpr RE::FormID FollowerWaitPkg = 0x829;
 		inline constexpr RE::FormID VenuePower = 0x831;
 	}
 
@@ -36,7 +43,8 @@ namespace MM::Forms
 	namespace Alias
 	{
 		inline constexpr std::uint32_t Lover = 0, Officiant = 1, Player = 14, Center = 15, OfficiantMarker = 16,
-		                               LoverMarker = 17, SideA = 18, SideB = 19, PlayerSpot = 20, GuestFirst = 21, GuestCount = 40;
+		                               LoverMarker = 17, SideA = 18, SideB = 19, PlayerSpot = 20, GuestFirst = 21, GuestCount = 40,
+		                               FollowerWaitFirst = GuestFirst + GuestCount, FollowerWaitCount = 16;
 		inline constexpr std::uint32_t WitnessA[] = { 2, 4, 5 };
 		inline constexpr std::uint32_t WitnessB[] = { 6, 7, 8 };
 	}
@@ -190,7 +198,14 @@ namespace MM::Forms
 		std::array<RE::TESGlobal*, 5> ownHouse{};   // Breezehome, Honeyside, Proudspire, Vlindrel, Hjerim
 		RE::TESQuest*   courtQuest{ nullptr };
 		RE::BGSScene*   weddingScene{ nullptr };
+		RE::TESPackage* officiantTravelPkg{ nullptr };
+		RE::TESPackage* loverTravelPkg{ nullptr };
 		RE::TESPackage* forceGreetPkg{ nullptr };
+		RE::TESPackage* guestSitAPkg{ nullptr };
+		RE::TESPackage* guestSitBPkg{ nullptr };
+		RE::TESPackage* guestStandAPkg{ nullptr };
+		RE::TESPackage* guestStandBPkg{ nullptr };
+		RE::TESPackage* followerWaitPkg{ nullptr };
 		RE::SpellItem*  venuePower{ nullptr };
 		RE::FormID      fileBase{ 0 };     // full FormID of local 0x000 (ESL prefix)
 

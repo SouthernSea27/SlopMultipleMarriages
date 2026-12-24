@@ -79,9 +79,26 @@ namespace MM
 					}
 				}
 
+				// Upward ceiling guard so low-ceiling interiors/basements never snap markers to an upper floor.
+				const bool isInterior = a_cell && a_cell->IsInteriorCell();
+				float topZ = a_origin.z + (isInterior ? 110.0f : 180.0f);
+				const float probeStartZ = a_origin.z + 45.0f;
+				if (topZ > probeStartZ) {
+					const RE::NiPoint3 cFrom{ pos.x, pos.y, probeStartZ };
+					const RE::NiPoint3 cTo{ pos.x, pos.y, topZ };
+					RE::bhkPickData cPick;
+					cPick.rayInput.from = cFrom * scale;
+					cPick.rayInput.to = cTo * scale;
+					cPick.rayInput.filterInfo = filter;
+					cPick.ray = (cTo - cFrom) * scale;
+					if (world->PickObject(cPick) && cPick.rayOutput.HasHit()) {
+						const float ceilZ = probeStartZ + (topZ - probeStartZ) * cPick.rayOutput.hitFraction;
+						topZ = std::max(probeStartZ, ceilZ - 15.0f);
+					}
+				}
+
 				// Downward floor/terrain snap.
-				const float topZ = a_origin.z + 180.0f;
-				const float botZ = a_origin.z - 400.0f;
+				const float botZ = a_origin.z - (isInterior ? 220.0f : 400.0f);
 				const RE::NiPoint3 vFrom{ pos.x, pos.y, topZ };
 				const RE::NiPoint3 vTo{ pos.x, pos.y, botZ };
 				RE::bhkPickData vPick;
@@ -912,7 +929,7 @@ namespace MM
 		} else if (a_key == "FIN_Cooking") {
 			if (s->MealReady() && f.meal) {
 				player->AddObjectToContainer(f.meal, nullptr, 1, nullptr);
-				Native::PlayPickupSound(f.meal);
+				Native::PlayFormSound(Native::kBowlUpSound);
 				s->lastMealDay = GameDaysPassed();
 				SetRank(a_speaker, f.mealReadyFaction, -1);
 				Notify(fmt::format("{} gave you a Homecooked Meal.", s->name));

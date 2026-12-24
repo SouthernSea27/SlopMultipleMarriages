@@ -102,7 +102,14 @@ namespace MM::Forms
 		for (std::uint32_t i = 0; i < r.ownHouse.size(); ++i) r.ownHouse[i] = look.template operator()<RE::TESGlobal>(OwnBreezehome + i);
 		r.courtQuest = look.template operator()<RE::TESQuest>(CourtQuest);
 		r.weddingScene = look.template operator()<RE::BGSScene>(WeddingScene);
+		r.officiantTravelPkg = look.template operator()<RE::TESPackage>(OfficiantTravelPkg);
+		r.loverTravelPkg = look.template operator()<RE::TESPackage>(LoverTravelPkg);
 		r.forceGreetPkg = look.template operator()<RE::TESPackage>(ForceGreetPkg);
+		r.guestSitAPkg = look.template operator()<RE::TESPackage>(GuestSitAPkg);
+		r.guestSitBPkg = look.template operator()<RE::TESPackage>(GuestSitBPkg);
+		r.guestStandAPkg = look.template operator()<RE::TESPackage>(GuestStandAPkg);
+		r.guestStandBPkg = look.template operator()<RE::TESPackage>(GuestStandBPkg);
+		r.followerWaitPkg = look.template operator()<RE::TESPackage>(FollowerWaitPkg);
 		r.venuePower = look.template operator()<RE::SpellItem>(VenuePower);
 		r.stayHere = look.template operator()<RE::TESPackage>(SandboxHere);
 		r.guestFaction = look.template operator()<RE::TESFaction>(GuestFaction);

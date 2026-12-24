@@ -1024,6 +1024,15 @@ namespace MM::UI
 				ui::Row("Wait for guests (seconds)");
 				if (SliderInt("##guest_wait", &c.guestWaitSeconds, 10, 900, "%d", 0)) SettingsChanged();
 				ui::Tip("On the wedding day, once all guests arrive or after this wait, step up to the altar to begin the ceremony.");
+
+				const char* followerBehaviorItems[] = { "Off (normal AI)", "Sit as guests", "Wait outside / at a distance" };
+				int fb = std::clamp(c.weddingFollowerBehavior, 0, 2);
+				ui::Row("Active followers");
+				if (Combo("##wedding_follower_behavior", &fb, followerBehaviorItems, 3, -1)) {
+					c.weddingFollowerBehavior = fb;
+					SettingsChanged();
+				}
+				ui::Tip("Controls active followers (including Slop Follower Framework) during a wedding so they sit with guests or wait outside instead of crowding the altar.");
 			}
 
 			// 6.4 Interface & Hotkeys

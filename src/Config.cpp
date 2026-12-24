@@ -85,6 +85,7 @@ namespace MM
 				{ "Guests", "LimitToSeats", &s.guestLimitToSeats, "only as many guests as the venue has seats (in invitation order)" },
 				{ "Guests", "MaxGuests", &s.guestMaxCount, "0 = no cap; when > 0, overrides LimitToSeats and caps total guests across enabled groups (0-46)" },
 				{ "Guests", "WaitSeconds", &s.guestWaitSeconds, "wedding day: the ceremony starts when every guest has arrived, or after this many seconds (10-900)" },
+				{ "Guests", "FollowerBehavior", &s.weddingFollowerBehavior, "active followers during weddings: 0 = Off, 1 = Sit as guests, 2 = Wait outside / at a distance" },
 				{ "Homes", "OnlyOwnedHouses", &s.onlyOwnedHouses, "hide houses whose key you don't carry" },
 				{ "Divorce", "RelationshipRank", &s.divorceRelationshipRank, "0 = Acquaintance" },
 				{ "Divorce", "KeepMarriageable", &s.divorceKeepMarriageable, nullptr },
@@ -133,6 +134,7 @@ namespace MM
 		guestFactionEach = std::clamp(guestFactionEach, 0, 10);
 		guestMaxCount = std::clamp(guestMaxCount, 0, 46);
 		guestWaitSeconds = std::clamp(guestWaitSeconds, 10, 900);
+		weddingFollowerBehavior = std::clamp(weddingFollowerBehavior, 0, 2);
 		logger::info("SlopMultipleMarriages.ini loaded");
 	}
 

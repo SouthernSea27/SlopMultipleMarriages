@@ -32,6 +32,7 @@ namespace MM
 		bool         guestLimitToSeats{ true };      // invite only as many as the venue has seats
 		std::int32_t guestMaxCount{ 0 };             // 0 = no cap; when > 0, overrides all other guest count limits (including LimitToSeats)
 		std::int32_t guestWaitSeconds{ 120 };        // on the wedding day: start when all guests are there, or after this wait
+		std::int32_t weddingFollowerBehavior{ 1 };   // 0 = Off (don't interfere), 1 = Sit as guests, 2 = Wait outside / at a distance
 
 		// Homes
 		bool         onlyOwnedHouses{ false };       // hide player houses whose key you don't carry (Hearthfire always shown)

@@ -42,6 +42,7 @@ namespace MM::Native
 	inline constexpr RE::FormID kGoldUpSound = 0x0003E952;          // ITMGoldUpSD
 	inline constexpr RE::FormID kGenericUpSound = 0x0003C7BA;       // ITMGenericUpSD
 	inline constexpr RE::FormID kIngredientUpSound = 0x0003C7C2;    // ITMGenericIngredientUpSD
+	inline constexpr RE::FormID kBowlUpSound = 0x000FC21F;          // ITMIngredientBowlUp
 	inline constexpr RE::FormID kPotionUpSound = 0x0003EDBD;        // ITMPotionUpSD
 	inline constexpr RE::FormID kClothingUpSound = 0x0003E879;      // ITMClothingUpSD
 

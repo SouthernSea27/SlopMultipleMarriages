@@ -38,7 +38,7 @@ ID = dict(
     GLOB_OwnVlindrel=L(0x819), GLOB_OwnHjerim=L(0x81A),
     SCEN_Wedding=L(0x820), PACK_PriestTravel=L(0x821), PACK_LoverTravel=L(0x822), PACK_PlayerTravel=L(0x823),
     PACK_ForceGreet=L(0x824), PACK_GuestA=L(0x825), PACK_GuestB=L(0x826),
-    PACK_GuestStandA=L(0x827), PACK_GuestStandB=L(0x828),
+    PACK_GuestStandA=L(0x827), PACK_GuestStandB=L(0x828), PACK_FollowerWait=L(0x829),
     MGEF_Venue=L(0x830), SPEL_Venue=L(0x831),
     DIAL_Remarry=L(0x840), DLBR_Remarry=L(0x841), INFO_Remarry=L(0x842),     # 0x842-0x84C: one per price tier
 )
@@ -70,6 +70,7 @@ A_LOVER, A_OFFICIANT, A_PLAYER, A_CENTER = 0, 1, 14, 15
 A_OFF_MARK, A_LOVER_MARK, A_SIDE_A, A_SIDE_B, A_PLAYER_SPOT = 16, 17, 18, 19, 20
 WITNESS_A, WITNESS_B = (2, 4, 5), (6, 7, 8)
 GUEST_FIRST, GUEST_COUNT = 21, 40
+FOLLOWER_WAIT_FIRST, FOLLOWER_WAIT_COUNT = GUEST_FIRST + GUEST_COUNT, 16
 # stages of SMM_WeddingQuest
 ST_ENGAGED, ST_ARRANGED, ST_DAY, ST_VOWS, ST_MARRIED, ST_WALKOUT, ST_DONE = 0, 10, 20, 30, 100, 150, 200
 
@@ -431,6 +432,7 @@ def build_packages(vm, topic_ids):
         Record("PACK", ID["PACK_GuestB"], make_package(vm, "GuestSitB", "SMMGuestSitB", (ALIAS_LOC, A_SIDE_B, 700), keep_married_end=True)),
         Record("PACK", ID["PACK_GuestStandA"], make_package(vm, "Sandbox", "SMMGuestStandA", (ALIAS_LOC, A_SIDE_A, 450), stage_conds=True, calm_sandbox=True)),
         Record("PACK", ID["PACK_GuestStandB"], make_package(vm, "Sandbox", "SMMGuestStandB", (ALIAS_LOC, A_SIDE_B, 450), stage_conds=True, calm_sandbox=True)),
+        Record("PACK", ID["PACK_FollowerWait"], make_package(vm, "Sandbox", "SMMFollowerWait", (12, 0, 250), stage_conds=True, calm_sandbox=True)),
         # spouses' "stay where they are" home (unchanged from 1.x)
         Record("PACK", ID["PACK_StayHere"], [sub("EDID", zstr("SMM_SandboxHere"))] + pack_subs(subs_of(vm["packages"]["Sandbox"]))),
     ]
@@ -480,7 +482,7 @@ def build_quests():
     for idx, text, target in objectives:
         w += [sub("QOBJ", struct.pack("<H", idx)), sub("FNAM", u32(0)), sub("NNAM", zstr(text)),
               sub("QSTA", struct.pack("<iI", target, 0))]
-    w += [sub("ANAM", u32(GUEST_FIRST + GUEST_COUNT))]
+    w += [sub("ANAM", u32(FOLLOWER_WAIT_FIRST + FOLLOWER_WAIT_COUNT))]
     w += alias(A_LOVER, "LoveInterest", OPT, [sub("ALPC", u32(ID["PACK_LoverTravel"]))])
     w += alias(A_OFFICIANT, "Officiant", OPT, [sub("ALPC", u32(ID["PACK_PriestTravel"]))])
     for i, a in enumerate(WITNESS_A):
@@ -495,6 +497,8 @@ def build_quests():
         pk = ID["PACK_GuestA"] if i % 2 == 0 else ID["PACK_GuestB"]
         stand = ID["PACK_GuestStandA"] if i % 2 == 0 else ID["PACK_GuestStandB"]
         w += alias(GUEST_FIRST + i, "Guest%02d" % (i + 1), OPT, [sub("ALPC", u32(pk)), sub("ALPC", u32(stand))])
+    for i in range(FOLLOWER_WAIT_COUNT):
+        w += alias(FOLLOWER_WAIT_FIRST + i, "FollowerWait%02d" % (i + 1), OPT, [sub("ALPC", u32(ID["PACK_FollowerWait"]))])
     return [court, Record("QUST", ID["QUST_Wed"], w)]
 
 

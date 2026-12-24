@@ -82,6 +82,8 @@ namespace MM
 		void RefreshStatus();
 		void MarkVenue();
 		void ApplySeatLimit();
+		void ApplyFollowerBehavior(const std::array<RE::TESObjectREFR*, 6>& a_m);
+		void ReleaseFollowerBehavior();
 		void ReleaseGuests();
 		void PlaceGroundSitMarkers(const std::array<RE::TESObjectREFR*, 6>& a_m, std::size_t a_count);
 		void CleanupGroundMarkers(bool a_defer = false, std::vector<RE::FormID> a_reevalAfter = {});
@@ -105,6 +107,8 @@ namespace MM
 		std::vector<RE::FormID> guests_;
 		std::vector<std::uint32_t> guestSlots_;                // alias ID parallel to guests_
 		std::vector<std::pair<std::string, std::string>> guestNames_;
+		std::vector<RE::FormID> followerSteered_;              // active followers steered during wedding
+		std::vector<std::uint32_t> followerSlots_;             // alias ID parallel to followerSteered_ (0 = existing guest slot)
 		std::vector<RE::FormID> groundMarkers_;                // temporary SitCrossLeggedMarker refs for overflow guests
 		std::vector<RE::FormID> deferredMarkers_;              // markers waiting for the deferred delete timer (still saved!)
 		std::vector<RE::FormID> pendingCleanupMarkers_;        // markers that couldn't be looked up yet (retried on load/tick)
