@@ -1040,11 +1040,13 @@ namespace MM
 		}
 		QuestStage(Forms::Stage::Day);
 		ApplySeatLimit();
+		ApplyGuestPackages();
 		std::array<RE::TESObjectREFR*, 6> m{};
 		venueRealSeats_ = 0;
 		if (ResolveVenue(venue_, m)) {
-			ApplyFollowerBehavior(m);
-			if (auto seats = Guests::CountReachableFreeSeats(m[3], m[4], kGuestSitRadius, guests_)) {
+			ApplyFollowerBehavior(m, true);
+			const auto sitters = ActiveSitters();
+			if (auto seats = Guests::CountReachableFreeSeats(m[3], m[4], kGuestSitRadius, sitters)) {
 				venueRealSeats_ = *seats;
 				if (venue_ == 0) {
 					for (auto id : guests_) {
@@ -1052,12 +1054,12 @@ namespace MM
 					}
 				}
 			}
-			const std::size_t totalSitters = ActiveSitters().size();
+			const std::size_t totalSitters = sitters.size();
 			// If the venue has no reachable free chairs at all, place ground-sit markers immediately.
 			// Otherwise wait a few seconds during gathering so real seats are filled first.
 			if (!reusingMarkers && venueRealSeats_ == 0 && totalSitters > 0) {
 				PlaceGroundSitMarkers(m, totalSitters + 2);
-				for (auto id : ActiveSitters()) Native::EvaluateSoon(id);
+				for (auto id : sitters) Native::EvaluateSoon(id);
 			}
 		}
 		Notify(fmt::format("Your wedding day. The ceremony starts when the guests have arrived (at most {} seconds).", Config().guestWaitSeconds));
@@ -1116,6 +1118,7 @@ namespace MM
 		Scene("Stop");
 		QuestStage(Forms::Stage::Arranged);
 		ReleaseFollowerBehavior();
+		ReleaseGuestPackages();
 		// Keep ground markers until the next gathering (sit packages remain valid at stage 10).
 		guestLastPos_.clear();
 		guestStuckTicks_.clear();
@@ -1130,9 +1133,65 @@ namespace MM
 		Notify("The wedding was put off. Come back to the venue to try again.");
 	}
 
-	void Courtship::ApplyFollowerBehavior(const std::array<RE::TESObjectREFR*, 6>& a_m)
+	void Courtship::ApplyGuestPackages()
 	{
-		ReleaseFollowerBehavior();
+		ReleaseGuestPackages();
+		if (guests_.empty()) return;
+		auto& f = Forms::Get();
+		const bool hasPU = Papyrus::HasPapyrusUtil();
+		constexpr std::int32_t kWeddingGuestPri = 100;   // above Spouses.cpp sandbox (60/61) and other lower overrides
+
+		for (std::size_t gi = 0; gi < guests_.size(); ++gi) {
+			const auto id = guests_[gi];
+			auto* a = Ref(id);
+			if (!a || a->IsDead() || a->IsDisabled()) continue;
+
+			bool sideA = (gi % 2 == 0);
+			if (gi < guestSlots_.size() && guestSlots_[gi] != kInvalidSlot) {
+				const auto slot = guestSlots_[gi];
+				if (std::ranges::find(Forms::Alias::WitnessA, slot) != std::end(Forms::Alias::WitnessA)) {
+					sideA = true;
+				} else if (std::ranges::find(Forms::Alias::WitnessB, slot) != std::end(Forms::Alias::WitnessB)) {
+					sideA = false;
+				} else if (slot >= Forms::Alias::GuestFirst && slot < Forms::Alias::GuestFirst + Forms::Alias::GuestCount) {
+					sideA = ((slot - Forms::Alias::GuestFirst) % 2) == 0;
+				}
+			}
+			if (hasPU) {
+				auto* sitPkg = sideA ? f.guestSitAPkg : f.guestSitBPkg;
+				auto* standPkg = sideA ? f.guestStandAPkg : f.guestStandBPkg;
+				if (standPkg) Papyrus::CallStatic("ActorUtil", "AddPackageOverride", a, standPkg, kWeddingGuestPri - 1, 0);
+				if (sitPkg) Papyrus::CallStatic("ActorUtil", "AddPackageOverride", a, sitPkg, kWeddingGuestPri, 0);
+				guestSteered_.insert(id);
+			}
+			Native::EvaluateSoon(id);
+		}
+		if (!guestSteered_.empty()) {
+			logger::info("Applied wedding sit/stand package overrides to {} guest(s)", guestSteered_.size());
+		}
+	}
+
+	void Courtship::ReleaseGuestPackages()
+	{
+		if (guestSteered_.empty()) return;
+		auto& f = Forms::Get();
+		const bool hasPU = Papyrus::HasPapyrusUtil();
+		for (auto id : guestSteered_) {
+			if (auto* a = Ref(id)) {
+				if (hasPU) {
+					for (auto* pkg : { f.guestSitAPkg, f.guestSitBPkg, f.guestStandAPkg, f.guestStandBPkg }) {
+						if (pkg) Papyrus::CallStatic("ActorUtil", "RemovePackageOverride", a, pkg);
+					}
+				}
+				Native::EvaluateSoon(id);
+			}
+		}
+		guestSteered_.clear();
+	}
+
+	void Courtship::ApplyFollowerBehavior(const std::array<RE::TESObjectREFR*, 6>& a_m, bool a_reset)
+	{
+		if (a_reset) ReleaseFollowerBehavior();
 		const int mode = Config().weddingFollowerBehavior;
 		if (mode <= 0) return;
 
@@ -1148,6 +1207,8 @@ namespace MM
 			if (!a || a->IsPlayerRef() || a->IsDead() || a->IsDisabled() || a->IsInCombat()) continue;
 			const auto id = a->GetFormID();
 			if (id == fiance_ || id == offID) continue;
+			if (!a_reset && std::ranges::find(followerSteered_, id) != followerSteered_.end()) continue;
+			if (!a_reset && mode == 2 && Dist(a.get(), a_m[0]) >= kStartDistance) continue;
 			const bool isFollower = (currentFollower && FactionRank(a.get(), currentFollower) >= 0) ||
 			                        (f.sffManaged && FactionRank(a.get(), f.sffManaged) >= 0);
 			if (isFollower) activeFollowers.push_back(a.get());
@@ -1164,9 +1225,12 @@ namespace MM
 			for (auto s : guestSlots_) {
 				if (s != kInvalidSlot) usedSlots.insert(s);
 			}
+			for (auto s : followerSlots_) {
+				if (s != 0) usedSlots.insert(s);
+			}
 			std::uint32_t nextSlot = Forms::Alias::GuestFirst;
 			const std::uint32_t endSlot = Forms::Alias::GuestFirst + Forms::Alias::GuestCount;
-			std::size_t sideIdx = 0;
+			std::size_t sideIdx = followerSteered_.size();
 
 			auto slotOccupied = [&](std::uint32_t a_slot) {
 				if (usedSlots.contains(a_slot)) return true;
@@ -1176,6 +1240,7 @@ namespace MM
 				return false;
 			};
 
+			std::vector<RE::FormID> newlySteered;
 			for (auto* a : activeFollowers) {
 				const auto id = a->GetFormID();
 				const bool alreadyGuest = std::ranges::find(guests_, id) != guests_.end();
@@ -1189,8 +1254,8 @@ namespace MM
 						SetRank(a, f.guestFaction, 0);
 					}
 				}
-				const bool sideA = (sideIdx++ % 2) == 0;
-				if (hasPU) {
+				const bool sideA = slot != 0 ? (((slot - Forms::Alias::GuestFirst) % 2) == 0) : ((sideIdx++ % 2) == 0);
+				if (hasPU && !guestSteered_.contains(id)) {
 					auto* sitPkg = sideA ? f.guestSitAPkg : f.guestSitBPkg;
 					auto* standPkg = sideA ? f.guestStandAPkg : f.guestStandBPkg;
 					if (standPkg) Papyrus::CallStatic("ActorUtil", "AddPackageOverride", a, standPkg, kWeddingFollowerPri - 1, 0);
@@ -1198,9 +1263,19 @@ namespace MM
 				}
 				followerSteered_.push_back(id);
 				followerSlots_.push_back(slot);
-				a->EvaluatePackage(true, false);
+				newlySteered.push_back(id);
+				Native::EvaluateSoon(id);
 			}
-			logger::info("Wedding follower behavior (Sit as guests): steered {} active follower(s)", followerSteered_.size());
+			// Re-evaluate once more after SFF's yield tick has had time to strip its follow override.
+			Later(1500ms, [newlySteered = std::move(newlySteered)]() {
+				for (auto id : newlySteered) {
+					if (auto* a = Ref(id); a && a->Is3DLoaded() && !a->IsDead()) {
+						a->EvaluatePackage(true, false);
+					}
+				}
+			});
+			logger::info("Wedding follower behavior (Sit as guests): steered {} active follower(s) (total {})",
+				activeFollowers.size(), followerSteered_.size());
 			return;
 		}
 
@@ -1228,11 +1303,12 @@ namespace MM
 		}
 		const RE::NiPoint3 right{ back.y, -back.x, 0.0f };
 
-		std::uint32_t waitIdx = 0;
+		std::uint32_t waitIdx = static_cast<std::uint32_t>(followerSteered_.size());
+		std::vector<RE::FormID> newlyMoved;
 		for (auto* a : activeFollowers) {
 			if (waitIdx >= Forms::Alias::FollowerWaitCount) break;
 			const auto id = a->GetFormID();
-			// If this follower was also in the invited guest list, clear their guest alias so they don't fight packages.
+			// If this follower was also in the invited guest list, clear their guest alias and sit overrides.
 			if (auto it = std::ranges::find(guests_, id); it != guests_.end()) {
 				const auto gi = static_cast<std::size_t>(std::distance(guests_.begin(), it));
 				if (gi < guestSlots_.size()) {
@@ -1242,6 +1318,11 @@ namespace MM
 				if (gi < guestNames_.size()) guestNames_.erase(guestNames_.begin() + static_cast<std::ptrdiff_t>(gi));
 				guests_.erase(it);
 				SetRank(a, f.guestFaction, -1);
+			}
+			if (guestSteered_.erase(id) > 0 && hasPU) {
+				for (auto* pkg : { f.guestSitAPkg, f.guestSitBPkg, f.guestStandAPkg, f.guestStandBPkg }) {
+					if (pkg) Papyrus::CallStatic("ActorUtil", "RemovePackageOverride", a, pkg);
+				}
 			}
 			const std::uint32_t slot = Forms::Alias::FollowerWaitFirst + waitIdx++;
 			Force(slot, a);
@@ -1281,10 +1362,18 @@ namespace MM
 			}
 			followerSteered_.push_back(id);
 			followerSlots_.push_back(slot);
-			a->EvaluatePackage(true, false);
+			newlyMoved.push_back(id);
+			Native::EvaluateSoon(id);
 		}
-		logger::info("Wedding follower behavior (Wait outside/distance): moved {} active follower(s) ({})",
-			followerSteered_.size(), outsideTarget ? "outside load door" : "behind venue");
+		Later(1500ms, [newlyMoved = std::move(newlyMoved)]() {
+			for (auto id : newlyMoved) {
+				if (auto* a = Ref(id); a && a->Is3DLoaded() && !a->IsDead()) {
+					a->EvaluatePackage(true, false);
+				}
+			}
+		});
+		logger::info("Wedding follower behavior (Wait outside/distance): moved {} active follower(s) (total {}, {})",
+			activeFollowers.size(), followerSteered_.size(), outsideTarget ? "outside load door" : "behind venue");
 	}
 
 	void Courtship::ReleaseFollowerBehavior()
@@ -1340,7 +1429,7 @@ namespace MM
 			if (f.bondOfMatrimony) {
 				if (auto* player = RE::PlayerCharacter::GetSingleton()) {
 					player->AddObjectToContainer(f.bondOfMatrimony, nullptr, 1, nullptr);
-					Native::PlayFormSound(Native::kGoldUpSound);
+					Native::PlayPickupSound(f.bondOfMatrimony);
 				}
 				if (ItemCount(lover, f.bondOfMatrimony) == 0) {
 					lover->AddObjectToContainer(f.bondOfMatrimony, nullptr, 1, nullptr);
@@ -1366,6 +1455,7 @@ namespace MM
 		Notify(fmt::format("You walked out on your wedding with {}.", lover->GetDisplayFullName()));
 		const auto guestIds = guests_;
 		ReleaseFollowerBehavior();
+		ReleaseGuestPackages();
 		ReleaseGuests();
 		guestLastPos_.clear();
 		guestStuckTicks_.clear();
@@ -1407,6 +1497,7 @@ namespace MM
 			QuestStage(Forms::Stage::Done);
 			guestIds = guests_;
 			ReleaseFollowerBehavior();
+			ReleaseGuestPackages();
 			ReleaseGuests();
 			CleanupGroundMarkers(true, guestIds);
 			guestLastPos_.clear();
@@ -1437,6 +1528,7 @@ namespace MM
 		if (a_notify && a) Notify(fmt::format("Your engagement to {} is called off.", a->GetDisplayFullName()));
 		for (auto id : guests_) Native::EvaluateSoon(id);
 		ReleaseFollowerBehavior();
+		ReleaseGuestPackages();
 		ReleaseGuests();
 		StopWeddingQuest();
 		CleanupGroundMarkers(true);
@@ -1500,15 +1592,19 @@ namespace MM
 					break;
 				}
 				waited_ += 1.0f;
+				if (static_cast<int>(waited_) % 2 == 0) {
+					// Catch active followers who finished transitioning through the load door after BeginGathering().
+					ApplyFollowerBehavior(m, false);
+				}
 				if (static_cast<int>(waited_) % 5 == 0) {
 					SpreadJammedGuests(m);
 				}
 				const auto sitters = ActiveSitters();
 				const std::size_t totalSitters = sitters.size();
-				if (!groundMarkersPlaced_ && waited_ >= 5.0f && totalSitters > venueRealSeats_) {
-					// Real overflow beyond reachable free seats: place ground markers so extra guests can sit.
-					const std::size_t overflow = totalSitters - venueRealSeats_;
-					PlaceGroundSitMarkers(m, overflow + 2);
+				if (waited_ >= 5.0f && totalSitters > venueRealSeats_ + groundMarkers_.size()) {
+					// Real overflow beyond reachable free seats (including late-arriving followers): place ground markers.
+					const std::size_t needed = totalSitters - venueRealSeats_ + 2;
+					PlaceGroundSitMarkers(m, needed);
 					for (auto id : sitters) {
 						if (auto* g = Ref(id); g && g->Is3DLoaded()) {
 							auto* st = g->AsActorState();
@@ -1517,25 +1613,24 @@ namespace MM
 							}
 						}
 					}
-				} else if (waited_ >= 15.0f && static_cast<int>(waited_) % 5 == 0 && groundMarkers_.size() < totalSitters) {
-					// Fallback for any arrived guests/followers who stand still unseated across 2+ checks (~10 s), once per actor.
-					std::vector<RE::Actor*> stuckUnseated;
+				} else if (waited_ >= 10.0f && static_cast<int>(waited_) % 5 == 0 && groundMarkers_.size() < totalSitters) {
+					// Fallback for any arrived guests/followers still standing (e.g. side-seat imbalance or blocked chair).
+					std::vector<RE::Actor*> unseated;
 					for (auto id : sitters) {
 						if (groundFallbackGuests_.contains(id)) continue;
 						auto* g = Ref(id);
 						if (!g || !g->Is3DLoaded() || std::min(Dist(g, m[3]), Dist(g, m[4])) >= kGuestArrived) continue;
 						auto* st = g->AsActorState();
 						if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) continue;
-						if (auto it = guestStuckTicks_.find(id); it != guestStuckTicks_.end() && it->second >= 2) {
-							stuckUnseated.push_back(g);
-						}
+						unseated.push_back(g);
 					}
-					if (!stuckUnseated.empty()) {
-						const auto targetCount = std::min(totalSitters, groundMarkers_.size() + stuckUnseated.size());
+					if (!unseated.empty()) {
+						const auto targetCount = std::min(totalSitters, groundMarkers_.size() + unseated.size());
 						PlaceGroundSitMarkers(m, targetCount);
-						for (auto* g : stuckUnseated) {
+						for (auto* g : unseated) {
 							groundFallbackGuests_.insert(g->GetFormID());
 							g->EvaluatePackage(true, false);
+							Native::EvaluateSoon(g->GetFormID());
 						}
 					}
 				}
@@ -2060,6 +2155,7 @@ namespace MM
 		guestNames_.clear();
 		followerSteered_.clear();
 		followerSlots_.clear();
+		guestSteered_.clear();
 		groundMarkers_.clear();
 		deferredMarkers_.clear();
 		pendingCleanupMarkers_.clear();

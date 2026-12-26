@@ -352,9 +352,9 @@ def make_package(vm, name, edid, pldt=None, stage_conds=False, quest=True, topic
         0x03: b"\x00",       # Allow Sleeping
         0x04: b"\x01",       # Allow Conversation
         0x05: b"\x00",       # Allow Idle Markers
-        0x06: b"\x01",       # Allow Sitting
+        0x06: b"\x00",       # Allow Sitting (handled by SMMGuestSitA/B; fallback stands calmly)
         0x07: b"\x00",       # Allow Wandering
-        0x1D: f32(5.0),      # Energy
+        0x1D: f32(0.0),      # Energy
         0x1F: b"\x00",       # Allow Special Furniture
     }
     patched_unams = set()
@@ -474,7 +474,7 @@ def build_quests():
     court = Record("QUST", ID["QUST_Court"], [sub("EDID", zstr("SMMCourt")), sub("FULL", zstr("Slop Multiple Marriages")),
                                              sub("DNAM", dn_court), sub("NEXT"), sub("ANAM", u32(0))])
     w = [sub("EDID", zstr("SMMWed")), sub("FULL", zstr("A Wedding")),
-         sub("DNAM", struct.pack("<HBBII", 0x0008, 65, 0, 0, 6)), sub("NEXT")]  # kAllowRepeatStages
+         sub("DNAM", struct.pack("<HBBII", 0x0008, 85, 0, 0, 6)), sub("NEXT")]  # kAllowRepeatStages, pri 85 > DialogueFollower(70)
     for st in (ST_ENGAGED, ST_ARRANGED, ST_DAY, ST_VOWS, ST_MARRIED, ST_WALKOUT, ST_DONE):
         w += [sub("INDX", struct.pack("<HBB", st, 0, 0)), sub("QSDT", b"\x00")]
     objectives = [(10, "Arrange the wedding with Maramal at the Temple of Mara in Riften, or in the wedding planner", A_OFFICIANT),
