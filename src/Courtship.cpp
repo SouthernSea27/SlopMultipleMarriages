@@ -1,5 +1,6 @@
 #include "Courtship.h"
 #include "Config.h"
+#include "Divorce.h"
 #include "Forms.h"
 #include "Guests.h"
 #include "Native.h"
@@ -539,6 +540,15 @@ namespace MM
 			break;
 		case Topic::WED_VowsNo:
 			FinishCeremony(false);
+			break;
+		case Topic::FIN_DivorceYes:
+			Spouses::Get().Divorce(a_speaker->GetFormID());
+			break;
+		case Topic::FIN_Divorce:
+		case Topic::FIN_DivorceNo:
+			break;
+		case Topic::PayAnnulment:
+			Divorce::Get().PayOldestViaMaramal();
 			break;
 		default:
 			if (std::string_view(key).starts_with("FIN_")) Spouses::Get().OnSpouseTopic(a_speaker, key);

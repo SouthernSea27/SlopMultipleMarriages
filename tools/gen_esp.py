@@ -35,12 +35,16 @@ ID = dict(
     PACK_StayHere=L(0x80F), FACT_Guest=L(0x810), QUST_Wed=L(0x811),
     GLOB_CanRemarry=L(0x812), GLOB_Price=L(0x813), GLOB_Permission=L(0x814), FACT_VanillaSpouse=L(0x815),
     GLOB_OwnBreezehome=L(0x816), GLOB_OwnHoneyside=L(0x817), GLOB_OwnProudspire=L(0x818),
-    GLOB_OwnVlindrel=L(0x819), GLOB_OwnHjerim=L(0x81A),
+    GLOB_OwnVlindrel=L(0x819), GLOB_OwnHjerim=L(0x81A), GLOB_HasAnnulmentDebt=L(0x81B),
     SCEN_Wedding=L(0x820), PACK_PriestTravel=L(0x821), PACK_LoverTravel=L(0x822), PACK_PlayerTravel=L(0x823),
     PACK_ForceGreet=L(0x824), PACK_GuestA=L(0x825), PACK_GuestB=L(0x826),
     PACK_GuestStandA=L(0x827), PACK_GuestStandB=L(0x828), PACK_FollowerWait=L(0x829),
-    MGEF_Venue=L(0x830), SPEL_Venue=L(0x831),
+    MGEF_Venue=L(0x830), SPEL_Venue=L(0x831), BOOK_Annulment=L(0x832), BOOK_ThugContract=L(0x833),
     DIAL_Remarry=L(0x840), DLBR_Remarry=L(0x841), INFO_Remarry=L(0x842),     # 0x842-0x84C: one per price tier
+    DIAL_Divorce=L(0x850), DLBR_Divorce=L(0x851), INFO_Divorce=L(0x852),
+    DIAL_DivorceYes=L(0x853), INFO_DivorceYes=L(0x854),
+    DIAL_DivorceNo=L(0x855), INFO_DivorceNo=L(0x856),
+    DIAL_PayAnnulment=L(0x857), DLBR_PayAnnulment=L(0x858), INFO_PayAnnulment=L(0x859),
 )
 BRANCH_BASE, TOPIC_BASE, INFO_BASE = 0x900, 0x940, 0xA00
 REMARRY_TIERS = 10
@@ -91,7 +95,8 @@ TOPIC_EDID = {
     "FIN_HouseChoice": "SMMSpMove", "FIN_MoveSolitude": "SMMSpMoveSol", "FIN_MoveWindhelm": "SMMSpMoveWin",
     "FIN_MoveMarkarth": "SMMSpMoveMar", "FIN_MoveRiften": "SMMSpMoveRif", "FIN_MoveWhiterun": "SMMSpMoveWhi",
     "FIN_MoveSpouseHouse": "SMMSpMoveOwn", "FIN_Cooking": "SMMSpCook", "FIN_Store": "SMMSpStore",
-    "Remarry": "SMMRemarry",
+    "Remarry": "SMMRemarry", "FIN_Divorce": "SMMSpDivorce", "FIN_DivorceYes": "SMMSpDivYes",
+    "FIN_DivorceNo": "SMMSpDivNo", "PayAnnulment": "SMMPayAnnul",
 }
 
 
@@ -338,6 +343,73 @@ def build_dialogue(vm, voice_rows, info_map, topic_map):
     dlbr.append(Record("DLBR", ID["DLBR_Remarry"], [
         sub("EDID", zstr("SMMBranchRemarry")), sub("QNAM", u32(ID["QUST_Court"])), sub("TNAM", u32(0)),
         sub("DNAM", u32(1)), sub("SNAM", u32(ID["DIAL_Remarry"]))]))
+
+    # Native spouse divorce dialogue (top-level topic + Yes/No confirmation)
+    trdt_silent = bytes.fromhex("000000003200000000000000010000000000000000000000")
+    def simple_info(iid, text, conds, enam=0, choices=()):
+        s = [sub("ENAM", u32(enam)), sub("PNAM", u32(0)), sub("CNAM", b"\x00")]
+        s += [sub("TCLT", u32(ch)) for ch in choices]
+        s += [sub("TRDT", trdt_silent), sub("NAM1", zstr(text)), sub("NAM2", zstr("")), sub("NAM3", zstr(""))]
+        s += [sub("CTDA", cb) for cb in conds]
+        return Record("INFO", iid, s)
+
+    div_conds = [
+        ctda(F_GetInFaction, ID["FACT_Spouse"], EQ, 1.0, orflag=True),
+        ctda(F_GetInFaction, ID["FACT_VanillaSpouse"], EQ, 1.0),
+        glob_c("GLOB_Enabled", EQ, 1.0),
+    ]
+    dial_items.append(Record("DIAL", ID["DIAL_Divorce"], [
+        sub("EDID", zstr(TOPIC_EDID["FIN_Divorce"])), sub("FULL", zstr("I think we should end our marriage.")),
+        sub("PNAM", bytes.fromhex(bl["pnam"])), sub("BNAM", u32(ID["DLBR_Divorce"])), sub("QNAM", u32(ID["QUST_Court"])),
+        sub("DATA", bytes.fromhex("00000000")), sub("SNAM", b"CUST"), sub("TIFC", u32(1))]))
+    dial_items.append(Group(ID["DIAL_Divorce"], 7, [
+        simple_info(ID["INFO_Divorce"], "Are you certain you want to end our marriage?", div_conds,
+                    choices=(ID["DIAL_DivorceYes"], ID["DIAL_DivorceNo"]))]))
+    info_map.append((ID["INFO_Divorce"] & 0xFFF, "FIN_Divorce"))
+    topic_map.append((ID["DIAL_Divorce"] & 0xFFF, "FIN_Divorce"))
+
+    dial_items.append(Record("DIAL", ID["DIAL_DivorceYes"], [
+        sub("EDID", zstr(TOPIC_EDID["FIN_DivorceYes"])), sub("FULL", zstr("Yes, it's over. I want a divorce.")),
+        sub("PNAM", bytes.fromhex(bl["pnam"])), sub("QNAM", u32(ID["QUST_Court"])),
+        sub("DATA", bytes.fromhex("00000000")), sub("SNAM", b"CUST"), sub("TIFC", u32(1))]))
+    dial_items.append(Group(ID["DIAL_DivorceYes"], 7, [
+        simple_info(ID["INFO_DivorceYes"], "I see. Then we have nothing left to say to each other.",
+                    [glob_c("GLOB_Enabled", EQ, 1.0)], enam=0x0001)]))
+    info_map.append((ID["INFO_DivorceYes"] & 0xFFF, "FIN_DivorceYes"))
+    topic_map.append((ID["DIAL_DivorceYes"] & 0xFFF, "FIN_DivorceYes"))
+
+    dial_items.append(Record("DIAL", ID["DIAL_DivorceNo"], [
+        sub("EDID", zstr(TOPIC_EDID["FIN_DivorceNo"])), sub("FULL", zstr("Never mind. Forget I said anything.")),
+        sub("PNAM", bytes.fromhex(bl["pnam"])), sub("QNAM", u32(ID["QUST_Court"])),
+        sub("DATA", bytes.fromhex("00000000")), sub("SNAM", b"CUST"), sub("TIFC", u32(1))]))
+    dial_items.append(Group(ID["DIAL_DivorceNo"], 7, [
+        simple_info(ID["INFO_DivorceNo"], "Very well. Let's not speak of it again.",
+                    [glob_c("GLOB_Enabled", EQ, 1.0)])]))
+    info_map.append((ID["INFO_DivorceNo"] & 0xFFF, "FIN_DivorceNo"))
+    topic_map.append((ID["DIAL_DivorceNo"] & 0xFFF, "FIN_DivorceNo"))
+
+    dlbr.append(Record("DLBR", ID["DLBR_Divorce"], [
+        sub("EDID", zstr("SMMBranchDivorce")), sub("QNAM", u32(ID["QUST_Court"])), sub("TNAM", u32(0)),
+        sub("DNAM", u32(1)), sub("SNAM", u32(ID["DIAL_Divorce"]))]))
+
+    # Maramal proxy annulment settlement dialogue (voiced with Maramal's blessing line)
+    pay_subs = [sub("ENAM", u32(0)), sub("PNAM", u32(0)), sub("CNAM", b"\x00")]
+    pay_subs += response_subs(vm["remarry_response"])
+    pay_subs += [sub("CTDA", ctda(F_GetIsID, MARAMAL, EQ, 1.0)),
+                 sub("CTDA", glob_c("GLOB_HasAnnulmentDebt", EQ, 1.0)),
+                 sub("CTDA", glob_c("GLOB_Enabled", EQ, 1.0))]
+    dial_items.append(Record("DIAL", ID["DIAL_PayAnnulment"], [
+        sub("EDID", zstr(TOPIC_EDID["PayAnnulment"])), sub("FULL", zstr("I'd like to settle my marital annulment.")),
+        sub("PNAM", bytes.fromhex(bl["pnam"])), sub("BNAM", u32(ID["DLBR_PayAnnulment"])), sub("QNAM", u32(ID["QUST_Court"])),
+        sub("DATA", bytes.fromhex("00000000")), sub("SNAM", b"CUST"), sub("TIFC", u32(1))]))
+    dial_items.append(Group(ID["DIAL_PayAnnulment"], 7, [Record("INFO", ID["INFO_PayAnnulment"], pay_subs)]))
+    info_map.append((ID["INFO_PayAnnulment"] & 0xFFF, "PayAnnulment"))
+    topic_map.append((ID["DIAL_PayAnnulment"] & 0xFFF, "PayAnnulment"))
+    voice_rows.append((ID["INFO_PayAnnulment"] & 0xFFF, "SMMCourt", TOPIC_EDID["PayAnnulment"], MARAMAL_BLESSING, len(vm["remarry_response"])))
+    dlbr.append(Record("DLBR", ID["DLBR_PayAnnulment"], [
+        sub("EDID", zstr("SMMBranchPayAnnul")), sub("QNAM", u32(ID["QUST_Court"])), sub("TNAM", u32(0)),
+        sub("DNAM", u32(1)), sub("SNAM", u32(ID["DIAL_PayAnnulment"]))]))
+
     assert next_info[0] <= 0xF00, "too many INFOs"
     return dial_items, dlbr, topic_ids
 
@@ -529,12 +601,32 @@ def build(vm):
     def fact(name, edid, full):
         return Record("FACT", ID[name], [sub("EDID", zstr(edid)), sub("FULL", zstr(full)), sub("DATA", u32(0))])
 
+    def note(name, edid, title, body):
+        return Record("BOOK", ID[name], [
+            sub("EDID", zstr(edid)),
+            sub("OBND", b"\x00" * 12),
+            sub("FULL", zstr(title)),
+            sub("MODL", zstr("Clutter\\Books\\Note01.nif")),
+            sub("DESC", zstr(body)),
+            sub("DATA", struct.pack("<BBHiIf", 0, 0xFF, 0, -1, 0, 0.0)),
+        ])
+
+    books = [
+        note("BOOK_Annulment", "SMMAnnulmentNote", "Notice of Marital Annulment",
+             "By decree of the Temple of Mara,\n\n"
+             "Your former spouse has filed for formal marital annulment and claims half of your coin purse as settlement.\n\n"
+             "You may settle the debt immediately, pay Maramal in Riften within three days, or refuse and face the consequences."),
+        note("BOOK_ThugContract", "SMMThugContract", "Contract",
+             "Find the Dragonborn out on the road and teach them a lesson for skipping out on their marital settlement.\n\n"
+             "No need to be polite about it. Collect what you can."),
+    ]
+
     globs = [glob("GLOB_Enabled", "SMM_Enabled", 1.0), glob("GLOB_HasFiance", "SMM_HasFiance", 0.0),
              glob("GLOB_Scheduled", "SMM_CeremonyScheduled", 0.0), glob("GLOB_CanRemarry", "SMM_CanRemarry", 0.0),
              glob("GLOB_Price", "SMM_RemarryPrice", 1000.0), glob("GLOB_Permission", "SMM_RemarryPermission", 0.0),
              glob("GLOB_OwnBreezehome", "SMM_OwnBreezehome", 0.0), glob("GLOB_OwnHoneyside", "SMM_OwnHoneyside", 0.0),
              glob("GLOB_OwnProudspire", "SMM_OwnProudspire", 0.0), glob("GLOB_OwnVlindrel", "SMM_OwnVlindrel", 0.0),
-             glob("GLOB_OwnHjerim", "SMM_OwnHjerim", 0.0)]
+             glob("GLOB_OwnHjerim", "SMM_OwnHjerim", 0.0), glob("GLOB_HasAnnulmentDebt", "SMM_HasAnnulmentDebt", 0.0)]
     facts = [fact("FACT_Spouse", "MM_SpouseFaction", "Slop Multiple Marriages Spouses"),
              fact("FACT_MealReady", "MM_MealReadyFaction", "Slop Multiple Marriages Meal Ready"),
              fact("FACT_IncomeReady", "MM_IncomeReadyFaction", "Slop Multiple Marriages Income Ready"),
@@ -543,7 +635,7 @@ def build(vm):
              fact("FACT_Newlywed", "SMM_NewlywedFaction", "Slop Multiple Marriages Newlywed"),
              fact("FACT_Guest", "SMM_GuestFaction", "Slop Multiple Marriages Wedding Guest"),
              fact("FACT_VanillaSpouse", "SMM_VanillaSpouseFaction", "Slop Multiple Marriages Vanilla Spouse")]
-    groups = [Group("GLOB", 0, globs), Group("FACT", 0, facts), Group("MGEF", 0, [mgef]), Group("SPEL", 0, [spel]),
+    groups = [Group("GLOB", 0, globs), Group("FACT", 0, facts), Group("BOOK", 0, books), Group("MGEF", 0, [mgef]), Group("SPEL", 0, [spel]),
               Group("PACK", 0, packs), Group("QUST", 0, build_quests()), Group("DIAL", 0, dial), Group("DLBR", 0, dlbr),
               Group("SCEN", 0, [scene])]
     return groups, info_map, topic_map, voice_rows

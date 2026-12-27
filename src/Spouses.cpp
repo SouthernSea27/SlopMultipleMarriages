@@ -1,5 +1,6 @@
 #include "Spouses.h"
 #include "Courtship.h"
+#include "Divorce.h"
 #include "Native.h"
 #include "Papyrus.h"
 
@@ -960,12 +961,19 @@ namespace MM
 		auto* actor = s ? s->Actor() : nullptr;
 		if (!s) return false;
 
+		const std::string name = s->name;
 		if (actor) {
 			if (f.fin && FinSpouse(f.fin) == actor) {
 				StopAndReset(f.fin);
-				logger::info("Cleared the vanilla marriage quest for divorce from {}", s->name);
+				logger::info("Cleared the vanilla marriage quest for divorce from {}", name);
 			}
 			ClearHome(actor);
+			if (f.bondOfMatrimony && ItemCount(actor, f.bondOfMatrimony) > 0) {
+				if (actor->GetWornArmor(f.bondOfMatrimony->GetFormID())) {
+					if (auto* em = RE::ActorEquipManager::GetSingleton()) em->UnequipObject(actor, f.bondOfMatrimony);
+				}
+				actor->RemoveItem(f.bondOfMatrimony, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+			}
 			for (auto* fac : { f.spouseFaction, f.mealReadyFaction, f.incomeReadyFaction, f.newlywedFaction, f.vanillaSpouseFaction,
 					 f.playerMarried, f.playerBedOwnership }) {
 				SetRank(actor, fac, -1);
@@ -978,8 +986,11 @@ namespace MM
 			}
 			Native::EvaluateSoon(actor->GetFormID());
 		}
-		Notify(fmt::format("You and {} are no longer married.", s->name));
+		Notify(fmt::format("You and {} are no longer married.", name));
 		std::erase_if(list_, [a_ref](const Spouse& x) { return x.refID == a_ref; });
+		if (actor) {
+			Divorce::Get().OnDivorced(actor, name);
+		}
 		return true;
 	}
 
@@ -1027,6 +1038,10 @@ namespace MM
 		const std::string name = a_actor->GetDisplayFullName();
 		if (a_actor->IsChild() || a_actor->IsDead()) {
 			if (a_notify) Notify(fmt::format("{} can't be married.", name));
+			return false;
+		}
+		if (Divorce::Get().IsBlockedExSpouse(a_actor->GetFormID())) {
+			if (a_notify) Notify(fmt::format("{} refuses to remarry you after your defaulted annulment.", name));
 			return false;
 		}
 		std::scoped_lock l(lock_);

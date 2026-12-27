@@ -27,6 +27,7 @@ namespace MM::Forms
 		inline constexpr RE::FormID Permission = 0x814;
 		inline constexpr RE::FormID VanillaSpouseFaction = 0x815;
 		inline constexpr RE::FormID OwnBreezehome = 0x816;   // .. 0x81A: Honeyside, Proudspire, Vlindrel, Hjerim
+		inline constexpr RE::FormID HasAnnulmentDebt = 0x81B;
 		inline constexpr RE::FormID WeddingScene = 0x820;
 		inline constexpr RE::FormID OfficiantTravelPkg = 0x821;
 		inline constexpr RE::FormID LoverTravelPkg = 0x822;
@@ -37,6 +38,8 @@ namespace MM::Forms
 		inline constexpr RE::FormID GuestStandBPkg = 0x828;
 		inline constexpr RE::FormID FollowerWaitPkg = 0x829;
 		inline constexpr RE::FormID VenuePower = 0x831;
+		inline constexpr RE::FormID AnnulmentNote = 0x832;
+		inline constexpr RE::FormID ThugContract = 0x833;
 	}
 
 	// SMMWed alias IDs (see tools/gen_esp.py)
@@ -95,11 +98,16 @@ namespace MM::Forms
 		inline constexpr RE::FormID LoverSideMarker = 0x000FF7EE;
 		inline constexpr RE::FormID DinyaRef = 0x00019DD6;
 		inline constexpr RE::FormID BriehlRef = 0x000585FC;
+		inline constexpr RE::FormID PotentialFollowerFaction = 0x0005C84D;
 		inline constexpr RE::FormID CurrentFollowerFaction = 0x0005C84E;
 		inline constexpr RE::FormID PlayerHousecarlFaction = 0x000A2C8D;
 		inline constexpr RE::FormID JobJarlFaction = 0x00050920;
 		inline constexpr RE::FormID JobStewardFaction = 0x00050922;
 		inline constexpr RE::FormID FavorJarlsMakeFriends = 0x00087E24;
+		inline constexpr RE::FormID WICourierQuest = 0x00039F82;
+		inline constexpr RE::FormID HiredThugBase = 0x00035B5E;
+		inline constexpr RE::FormID HiredThugNord = 0x000D783B;
+		inline constexpr RE::FormID RiftCrimeFaction = 0x0002816B;
 
 		// Player houses: spouse sandbox packages and locations
 		inline constexpr RE::FormID PkgWhiterun = 0x000C5800;
@@ -195,6 +203,7 @@ namespace MM::Forms
 		RE::TESGlobal*  canRemarry{ nullptr };
 		RE::TESGlobal*  price{ nullptr };
 		RE::TESGlobal*  permission{ nullptr };
+		RE::TESGlobal*  hasAnnulmentDebt{ nullptr };
 		std::array<RE::TESGlobal*, 5> ownHouse{};   // Breezehome, Honeyside, Proudspire, Vlindrel, Hjerim
 		RE::TESQuest*   courtQuest{ nullptr };
 		RE::BGSScene*   weddingScene{ nullptr };
@@ -207,6 +216,8 @@ namespace MM::Forms
 		RE::TESPackage* guestStandBPkg{ nullptr };
 		RE::TESPackage* followerWaitPkg{ nullptr };
 		RE::SpellItem*  venuePower{ nullptr };
+		RE::TESBoundObject* annulmentNote{ nullptr };
+		RE::TESBoundObject* thugContract{ nullptr };
 		RE::FormID      fileBase{ 0 };     // full FormID of local 0x000 (ESL prefix)
 
 		// Skyrim.esm
@@ -229,6 +240,11 @@ namespace MM::Forms
 		RE::TESObjectCELL*  templeCell{ nullptr };
 		RE::TESFaction*     guestFaction{ nullptr };
 		RE::TESQuest*       weddingQuest{ nullptr };   // SMMWed: engagement journal, venue aliases, guests, ceremony scene
+		RE::TESQuest*       wiCourierQuest{ nullptr };
+		RE::TESFaction*     potentialFollowerFaction{ nullptr };
+		RE::TESFaction*     riftCrimeFaction{ nullptr };
+		RE::TESBoundObject* thugBase{ nullptr };
+		RE::TESBoundObject* thugFallback{ nullptr };
 		std::vector<RE::TESIdleForm*> cheerIdles;
 
 		// SFF.esp (optional)

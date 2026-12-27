@@ -2,6 +2,7 @@
 #include "Config.h"
 #include "Forms.h"
 #include "Courtship.h"
+#include "Divorce.h"
 #include "Spouses.h"
 #include "UI.h"
 
@@ -145,9 +146,33 @@ namespace MM::Events
 			RE::BSEventNotifyControl ProcessEvent(const RE::TESDeathEvent* a_event, RE::BSTEventSource<RE::TESDeathEvent>*) override
 			{
 				if (a_event && a_event->dead && a_event->actorDying) {
-					if (auto* a = a_event->actorDying->As<RE::Actor>(); a && Spouses::Get().IsSpouse(a->GetFormID())) {
+					if (auto* a = a_event->actorDying->As<RE::Actor>()) {
 						const auto ref = a->GetFormID();
-						Task([ref]() { Spouses::Get().OnDeath(RE::TESForm::LookupByID<RE::Actor>(ref)); });
+						if (Spouses::Get().IsSpouse(ref)) {
+							Task([ref]() { Spouses::Get().OnDeath(RE::TESForm::LookupByID<RE::Actor>(ref)); });
+						}
+						if (Divorce::Get().HasDebtFor(ref)) {
+							const auto killerRef = a_event->actorKiller ? a_event->actorKiller->GetFormID() : 0;
+							Task([ref, killerRef]() {
+								Divorce::Get().OnActorDeath(
+									RE::TESForm::LookupByID<RE::Actor>(ref),
+									killerRef ? RE::TESForm::LookupByID<RE::Actor>(killerRef) : nullptr);
+							});
+						}
+					}
+				}
+				return RE::BSEventNotifyControl::kContinue;
+			}
+		};
+
+		class ContainerChangedSink : public RE::BSTEventSink<RE::TESContainerChangedEvent>
+		{
+		public:
+			RE::BSEventNotifyControl ProcessEvent(const RE::TESContainerChangedEvent* a_event, RE::BSTEventSource<RE::TESContainerChangedEvent>*) override
+			{
+				if (a_event && a_event->newContainer == 0x14 && a_event->itemCount > 0) {
+					if (auto* note = Forms::Get().annulmentNote; note && a_event->baseObj == note->GetFormID()) {
+						Task([]() { Divorce::Get().OnCourierNoteReceived(); });
 					}
 				}
 				return RE::BSEventNotifyControl::kContinue;
@@ -235,16 +260,18 @@ namespace MM::Events
 
 	void Register()
 	{
-		static SpellCastSink     cast;
-		static DeathSink         death;
-		static SleepSink         sleep;
-		static InputSink         input;
-		static MenuOpenCloseSink menu;
+		static SpellCastSink        cast;
+		static DeathSink            death;
+		static SleepSink            sleep;
+		static ContainerChangedSink container;
+		static InputSink            input;
+		static MenuOpenCloseSink    menu;
 
 		if (auto* src = RE::ScriptEventSourceHolder::GetSingleton()) {
 			src->AddEventSink<RE::TESSpellCastEvent>(&cast);
 			src->AddEventSink<RE::TESDeathEvent>(&death);
 			src->AddEventSink<RE::TESSleepStopEvent>(&sleep);
+			src->AddEventSink<RE::TESContainerChangedEvent>(&container);
 		}
 		if (auto* ui = RE::UI::GetSingleton()) {
 			ui->AddEventSink<RE::MenuOpenCloseEvent>(&menu);

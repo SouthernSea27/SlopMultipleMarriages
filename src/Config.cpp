@@ -89,6 +89,8 @@ namespace MM
 				{ "Homes", "OnlyOwnedHouses", &s.onlyOwnedHouses, "hide houses whose key you don't carry" },
 				{ "Divorce", "RelationshipRank", &s.divorceRelationshipRank, "0 = Acquaintance" },
 				{ "Divorce", "KeepMarriageable", &s.divorceKeepMarriageable, nullptr },
+				{ "Divorce", "Penalties", &s.divorcePenalties, "optional: courier annulment (half gold), 3-day Maramal grace, wilderness thugs on refusal" },
+				{ "Divorce", "ThugIntervalHours", &s.divorceThugIntervalHours, "in-game hours between wilderness thug ambushes (6-336)" },
 				{ "MarryAnyone", "Enabled", &s.marryAnyone, nullptr },
 				{ "MarryAnyone", "RaiseToFriend", &s.marryAnyoneRaiseToFriend, nullptr },
 				{ "Compatibility", "RemoveMaraAmuletFromSpouses", &s.removeMaraAmuletFromSpouses, "for JaySerpa's Amulets of Mara" },
@@ -126,6 +128,7 @@ namespace MM
 		}
 		spouseRelationshipRank = std::clamp(spouseRelationshipRank, 0, 4);
 		divorceRelationshipRank = std::clamp(divorceRelationshipRank, -4, 4);
+		divorceThugIntervalHours = std::clamp(divorceThugIntervalHours, 6.0f, 336.0f);
 		incomePerDay = std::clamp(incomePerDay, 0, 10000);
 		incomeMaxDays = std::clamp(incomeMaxDays, 0, 3650);
 		mealCooldownHours = std::clamp(mealCooldownHours, 1.0f, 240.0f);

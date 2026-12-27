@@ -1,6 +1,7 @@
 #include "Compat.h"
 #include "Config.h"
 #include "Courtship.h"
+#include "Divorce.h"
 #include "Events.h"
 #include "Forms.h"
 #include "Spouses.h"
@@ -13,6 +14,8 @@ namespace
 	constexpr std::uint32_t kSpousesVersion = 3;
 	constexpr std::uint32_t kCourtshipRecord = 'CRTS';
 	constexpr std::uint32_t kCourtshipVersion = 4;
+	constexpr std::uint32_t kDivorceRecord = 'DIVR';
+	constexpr std::uint32_t kDivorceVersion = 1;
 
 	std::atomic<bool> g_inGame{ false };
 
@@ -41,6 +44,7 @@ namespace
 							if (!g_inGame) return;
 							MM::Spouses::Get().Update();
 							MM::Courtship::Get().Update();
+							MM::Divorce::Get().Update();
 						});
 					}
 				}
@@ -54,6 +58,7 @@ namespace
 		if (f.courtQuest && !f.courtQuest->IsEnabled()) f.courtQuest->Start();
 		MM::Spouses::Get().ReapplyAll();
 		MM::Courtship::Get().OnGameLoaded();
+		MM::Divorce::Get().OnGameLoaded();
 		MM::Util::SetInGame(true);
 		g_inGame = true;
 	}
@@ -93,6 +98,9 @@ namespace
 		if (a_intfc->OpenRecord(kCourtshipRecord, kCourtshipVersion)) {
 			MM::Courtship::Get().Save(a_intfc);
 		}
+		if (a_intfc->OpenRecord(kDivorceRecord, kDivorceVersion)) {
+			MM::Divorce::Get().Save(a_intfc);
+		}
 	}
 
 	void OnLoad(SKSE::SerializationInterface* a_intfc)
@@ -101,6 +109,7 @@ namespace
 		while (a_intfc->GetNextRecordInfo(type, version, length)) {
 			if (type == kSpousesRecord) MM::Spouses::Get().Load(a_intfc, version);
 			else if (type == kCourtshipRecord) MM::Courtship::Get().Load(a_intfc, version);
+			else if (type == kDivorceRecord) MM::Divorce::Get().Load(a_intfc, version);
 		}
 	}
 
@@ -112,6 +121,7 @@ namespace
 		MM::Events::ResetClaims();
 		MM::Spouses::Get().Revert();
 		MM::Courtship::Get().Revert();
+		MM::Divorce::Get().Revert();
 		MM::UI::ClearCrosshairSnapshot();
 	}
 }

@@ -6,6 +6,9 @@ namespace DialogueMap
 	enum class Topic : std::uint8_t
 	{
 		FIN_Cooking,
+		FIN_Divorce,
+		FIN_DivorceNo,
+		FIN_DivorceYes,
 		FIN_Goodbye,
 		FIN_Hello,
 		FIN_HouseChoice,
@@ -23,6 +26,7 @@ namespace DialogueMap
 		FIN_WedSpouseHouse,
 		FIN_WedWhiterun,
 		FIN_WedWindhelm,
+		PayAnnulment,
 		RM_CourtIntro,
 		RM_CourtNo,
 		RM_CourtYes,
@@ -44,6 +48,9 @@ namespace DialogueMap
 
 	inline constexpr const char* kTopicNames[] = {
 		"FIN_Cooking",
+		"FIN_Divorce",
+		"FIN_DivorceNo",
+		"FIN_DivorceYes",
 		"FIN_Goodbye",
 		"FIN_Hello",
 		"FIN_HouseChoice",
@@ -61,6 +68,7 @@ namespace DialogueMap
 		"FIN_WedSpouseHouse",
 		"FIN_WedWhiterun",
 		"FIN_WedWindhelm",
+		"PayAnnulment",
 		"RM_CourtIntro",
 		"RM_CourtNo",
 		"RM_CourtYes",
@@ -119,6 +127,10 @@ namespace DialogueMap
 		{ 0x960, Topic::FIN_Cooking },
 		{ 0x961, Topic::FIN_Store },
 		{ 0x840, Topic::Remarry },
+		{ 0x850, Topic::FIN_Divorce },
+		{ 0x853, Topic::FIN_DivorceYes },
+		{ 0x855, Topic::FIN_DivorceNo },
+		{ 0x857, Topic::PayAnnulment },
 	};
 	inline constexpr Entry kInfos[] = {
 		{ 0xA00, Topic::RM_Hello },
@@ -361,5 +373,9 @@ namespace DialogueMap
 		{ 0x84A, Topic::Remarry },
 		{ 0x84B, Topic::Remarry },
 		{ 0x84C, Topic::Remarry },
+		{ 0x852, Topic::FIN_Divorce },
+		{ 0x854, Topic::FIN_DivorceYes },
+		{ 0x856, Topic::FIN_DivorceNo },
+		{ 0x859, Topic::PayAnnulment },
 	};
 }

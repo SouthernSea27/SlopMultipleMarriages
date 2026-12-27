@@ -44,6 +44,11 @@ namespace MM::Forms
 		}
 		r.vanillaSandbox = LookupVanilla<RE::TESPackage>(SandboxCurrentLocation1024);
 		r.templeCell = LookupVanilla<RE::TESObjectCELL>(TempleOfMaraCell);
+		r.wiCourierQuest = LookupVanilla<RE::TESQuest>(WICourierQuest);
+		r.potentialFollowerFaction = LookupVanilla<RE::TESFaction>(PotentialFollowerFaction);
+		r.riftCrimeFaction = LookupVanilla<RE::TESFaction>(RiftCrimeFaction);
+		r.thugBase = LookupVanilla<RE::TESBoundObject>(HiredThugBase);
+		r.thugFallback = LookupVanilla<RE::TESBoundObject>(HiredThugNord);
 		r.sffManaged = dh && dh->LookupModByName(SFFPlugin) ? dh->LookupForm<RE::TESFaction>(SFFManagedFaction, SFFPlugin) : nullptr;
 		if (r.sffManaged) logger::info("Slop Follower Framework detected");
 
@@ -99,6 +104,7 @@ namespace MM::Forms
 		r.canRemarry = look.template operator()<RE::TESGlobal>(CanRemarry);
 		r.price = look.template operator()<RE::TESGlobal>(Price);
 		r.permission = look.template operator()<RE::TESGlobal>(Permission);
+		r.hasAnnulmentDebt = look.template operator()<RE::TESGlobal>(HasAnnulmentDebt);
 		for (std::uint32_t i = 0; i < r.ownHouse.size(); ++i) r.ownHouse[i] = look.template operator()<RE::TESGlobal>(OwnBreezehome + i);
 		r.courtQuest = look.template operator()<RE::TESQuest>(CourtQuest);
 		r.weddingScene = look.template operator()<RE::BGSScene>(WeddingScene);
@@ -111,6 +117,8 @@ namespace MM::Forms
 		r.guestStandBPkg = look.template operator()<RE::TESPackage>(GuestStandBPkg);
 		r.followerWaitPkg = look.template operator()<RE::TESPackage>(FollowerWaitPkg);
 		r.venuePower = look.template operator()<RE::SpellItem>(VenuePower);
+		r.annulmentNote = look.template operator()<RE::TESBoundObject>(AnnulmentNote);
+		r.thugContract = look.template operator()<RE::TESBoundObject>(ThugContract);
 		r.stayHere = look.template operator()<RE::TESPackage>(SandboxHere);
 		r.guestFaction = look.template operator()<RE::TESFaction>(GuestFaction);
 		r.weddingQuest = look.template operator()<RE::TESQuest>(WeddingQuest);

@@ -40,6 +40,8 @@ namespace MM
 		// Divorce
 		std::int32_t divorceRelationshipRank{ 0 };   // 0 = Acquaintance
 		bool         divorceKeepMarriageable{ true };
+		bool         divorcePenalties{ false };      // optional: courier annulment (half gold), Maramal proxy, wilderness thugs
+		float        divorceThugIntervalHours{ 48.0f }; // in-game hours between wilderness thug ambushes (6-336)
 
 		// Marry anyone
 		bool         marryAnyone{ true };

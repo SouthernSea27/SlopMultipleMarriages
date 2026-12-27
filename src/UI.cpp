@@ -2,6 +2,7 @@
 #include "Compat.h"
 #include "Config.h"
 #include "Courtship.h"
+#include "Divorce.h"
 #include "Forms.h"
 #include "Spouses.h"
 
@@ -545,6 +546,57 @@ namespace MM::UI
 			(void)em;
 		}
 
+		void DrawAnnulmentDebts(float a_bgAlpha)
+		{
+			const auto debts = Divorce::Get().Snapshot();
+			if (debts.empty()) return;
+
+			Spacing();
+			ui::ScopedCard debtCard("##annulment_debts_card", a_bgAlpha, ImVec2{ 0.0f, 0.0f });
+			if (!debtCard) return;
+
+			TextColored(kYellow, "Pending Marital Annulments");
+			ui::HelpText("Settle via Maramal in Riften or directly with the button below to clear the debt and stop hired thugs.");
+			const float now = GameDaysPassed();
+			for (const auto& d : debts) {
+				PushID(static_cast<int>(d.spouse));
+				std::string status;
+				ImVec4 col{ 0.72f, 0.72f, 0.72f, 1.0f };
+				switch (d.state) {
+				case DivorceDebt::State::kPendingCourier: {
+					const float hrs = std::max(0.0f, (d.triggerDay - now) * 24.0f);
+					status = fmt::format("Courier arriving in ~{:.0f} h", hrs);
+					break;
+				}
+				case DivorceDebt::State::kCourierSent:
+					status = "Courier on the way with notice";
+					col = kYellow;
+					break;
+				case DivorceDebt::State::kGracePeriod: {
+					const float hrs = std::max(0.0f, (d.deadlineDay - now) * 24.0f);
+					status = fmt::format("Pay Maramal within {:.0f} h", hrs);
+					col = kYellow;
+					break;
+				}
+				case DivorceDebt::State::kDefaulted:
+					status = "Defaulted (wilderness thugs active)";
+					col = kRed;
+					break;
+				}
+				Text("%s — %d gold  ", d.name.c_str(), d.amount);
+				SameLine();
+				TextColored(col, "(%s)", status.c_str());
+				SameLine();
+				const std::string btn = fmt::format("Pay {} gold##pay", d.amount);
+				if (Button(btn.c_str(), ImVec2{ 0.0f, 0.0f })) {
+					const auto spID = d.spouse;
+					Task([spID]() { Divorce::Get().PayDebt(spID, true); });
+				}
+				ui::Tip("Pay this marital annulment settlement now (equivalent to paying Maramal in Riften).");
+				PopID();
+			}
+		}
+
 		void DrawSpouses(ViewState& a_state, float a_bgAlpha)
 		{
 			const auto list = Spouses::Get().Snapshot();
@@ -555,6 +607,7 @@ namespace MM::UI
 				if (Button("Open Wedding tab")) {
 					a_state.openTab = kTabWedding;
 				}
+				DrawAnnulmentDebts(a_bgAlpha);
 				return;
 			}
 
@@ -636,6 +689,7 @@ namespace MM::UI
 							break;
 						}
 					}
+					DrawAnnulmentDebts(a_bgAlpha);
 				}
 			}
 		}
@@ -911,6 +965,17 @@ namespace MM::UI
 
 				Check("Can be courted again after divorce", &c.divorceKeepMarriageable,
 					"Keep divorced spouses eligible for courtship. Turn off to prevent re-courting them.");
+
+				Check("Divorce penalties (annulment & thugs)", &c.divorcePenalties,
+					"Optional: a courier delivers an annulment notice ~1 day after divorce claiming half your gold. "
+					"Pay immediately, pay Maramal within 3 days (or via the F8 menu), or refuse to face wilderness thugs and ex-spouse lockout.");
+				if (c.divorcePenalties) {
+					Indent(indentW);
+					ui::Row("Wilderness thug frequency (hours)");
+					if (SliderFloat("##divorce_thug_hours", &c.divorceThugIntervalHours, 6.0f, 168.0f, "%.0f h", 0)) SettingsChanged();
+					ui::Tip("In-game hours between periodic wilderness hired-thug ambushes after defaulting on an annulment.");
+					Unindent(indentW);
+				}
 
 				Check("Allow making any NPC a candidate", &c.marryAnyone,
 					"Lets you mark adult NPCs as marriage candidates via the Wedding tab or hotkey.");
