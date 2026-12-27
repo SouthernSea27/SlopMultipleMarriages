@@ -842,6 +842,7 @@ namespace MM
 	{
 		std::scoped_lock l(lock_);
 		groundMarkersPlaced_ = false;
+		groundMarkersTargetSitters_ = 0;
 		if (groundMarkers_.empty()) {
 			for (auto id : a_reevalAfter) Native::EvaluateSoon(id);
 			return;
@@ -1031,6 +1032,7 @@ namespace MM
 		guestLastPos_.clear();
 		guestStuckTicks_.clear();
 		groundFallbackGuests_.clear();
+		groundMarkersTargetSitters_ = 0;
 		const bool reusingMarkers = !groundMarkers_.empty();
 		if (reusingMarkers) {
 			groundMarkersPlaced_ = true;
@@ -1133,6 +1135,19 @@ namespace MM
 		Notify("The wedding was put off. Come back to the venue to try again.");
 	}
 
+	bool Courtship::IsGuestSideA(std::size_t a_index) const
+	{
+		if (a_index < guestSlots_.size() && guestSlots_[a_index] != kInvalidSlot) {
+			const auto slot = guestSlots_[a_index];
+			if (std::ranges::find(Forms::Alias::WitnessA, slot) != std::end(Forms::Alias::WitnessA)) return true;
+			if (std::ranges::find(Forms::Alias::WitnessB, slot) != std::end(Forms::Alias::WitnessB)) return false;
+			if (slot >= Forms::Alias::GuestFirst && slot < Forms::Alias::GuestFirst + Forms::Alias::GuestCount) {
+				return ((slot - Forms::Alias::GuestFirst) % 2) == 0;
+			}
+		}
+		return (a_index % 2) == 0;
+	}
+
 	void Courtship::ApplyGuestPackages()
 	{
 		ReleaseGuestPackages();
@@ -1146,17 +1161,7 @@ namespace MM
 			auto* a = Ref(id);
 			if (!a || a->IsDead() || a->IsDisabled()) continue;
 
-			bool sideA = (gi % 2 == 0);
-			if (gi < guestSlots_.size() && guestSlots_[gi] != kInvalidSlot) {
-				const auto slot = guestSlots_[gi];
-				if (std::ranges::find(Forms::Alias::WitnessA, slot) != std::end(Forms::Alias::WitnessA)) {
-					sideA = true;
-				} else if (std::ranges::find(Forms::Alias::WitnessB, slot) != std::end(Forms::Alias::WitnessB)) {
-					sideA = false;
-				} else if (slot >= Forms::Alias::GuestFirst && slot < Forms::Alias::GuestFirst + Forms::Alias::GuestCount) {
-					sideA = ((slot - Forms::Alias::GuestFirst) % 2) == 0;
-				}
-			}
+			const bool sideA = IsGuestSideA(gi);
 			if (hasPU) {
 				auto* sitPkg = sideA ? f.guestSitAPkg : f.guestSitBPkg;
 				auto* standPkg = sideA ? f.guestStandAPkg : f.guestStandBPkg;
@@ -1601,20 +1606,25 @@ namespace MM
 				}
 				const auto sitters = ActiveSitters();
 				const std::size_t totalSitters = sitters.size();
-				if (waited_ >= 5.0f && totalSitters > venueRealSeats_ + groundMarkers_.size()) {
+				if (waited_ >= 5.0f && totalSitters > groundMarkersTargetSitters_ && totalSitters > venueRealSeats_ + groundMarkers_.size()) {
 					// Real overflow beyond reachable free seats (including late-arriving followers): place ground markers.
+					// Remember totalSitters so a cramped venue that can't fit every marker doesn't retry every second.
+					groundMarkersTargetSitters_ = totalSitters;
+					const std::size_t before = groundMarkers_.size();
 					const std::size_t needed = totalSitters - venueRealSeats_ + 2;
 					PlaceGroundSitMarkers(m, needed);
-					for (auto id : sitters) {
-						if (auto* g = Ref(id); g && g->Is3DLoaded()) {
-							auto* st = g->AsActorState();
-							if (!st || st->GetSitSleepState() == RE::SIT_SLEEP_STATE::kNormal) {
-								g->EvaluatePackage(true, false);
+					if (groundMarkers_.size() > before) {
+						for (auto id : sitters) {
+							if (auto* g = Ref(id); g && g->Is3DLoaded()) {
+								auto* st = g->AsActorState();
+								if (!st || st->GetSitSleepState() == RE::SIT_SLEEP_STATE::kNormal) {
+									g->EvaluatePackage(true, false);
+								}
 							}
 						}
 					}
 				} else if (waited_ >= 10.0f && static_cast<int>(waited_) % 5 == 0 && groundMarkers_.size() < totalSitters) {
-					// Fallback for any arrived guests/followers still standing (e.g. side-seat imbalance or blocked chair).
+					// Fallback for arrived guests/followers who stood still (unseated across the previous 5 s check).
 					std::vector<RE::Actor*> unseated;
 					for (auto id : sitters) {
 						if (groundFallbackGuests_.contains(id)) continue;
@@ -1622,15 +1632,20 @@ namespace MM
 						if (!g || !g->Is3DLoaded() || std::min(Dist(g, m[3]), Dist(g, m[4])) >= kGuestArrived) continue;
 						auto* st = g->AsActorState();
 						if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) continue;
-						unseated.push_back(g);
+						if (auto it = guestStuckTicks_.find(id); it != guestStuckTicks_.end() && it->second >= 1) {
+							unseated.push_back(g);
+						}
 					}
 					if (!unseated.empty()) {
+						const std::size_t before = groundMarkers_.size();
 						const auto targetCount = std::min(totalSitters, groundMarkers_.size() + unseated.size());
 						PlaceGroundSitMarkers(m, targetCount);
 						for (auto* g : unseated) {
 							groundFallbackGuests_.insert(g->GetFormID());
-							g->EvaluatePackage(true, false);
-							Native::EvaluateSoon(g->GetFormID());
+							if (groundMarkers_.size() > before) {
+								g->EvaluatePackage(true, false);
+								Native::EvaluateSoon(g->GetFormID());
+							}
 						}
 					}
 				}
@@ -1772,12 +1787,7 @@ namespace MM
 							else if (access.isPlayerHouse) rule = "player_house";
 							if (!rule) continue;
 
-							bool isSideA = (gi % 2 == 0);
-							if (gi < guestSlots_.size()) {
-								const auto slot = guestSlots_[gi];
-								if (std::ranges::find(Forms::Alias::WitnessA, slot) != std::end(Forms::Alias::WitnessA)) isSideA = true;
-								else if (std::ranges::find(Forms::Alias::WitnessB, slot) != std::end(Forms::Alias::WitnessB)) isSideA = false;
-							}
+							const bool isSideA = IsGuestSideA(gi);
 							auto* side = isSideA ? m[3] : m[4];
 							const RE::NiPoint3 spot = pickSpreadSpot(side, isSideA);
 							g->MoveTo(side);
@@ -2162,6 +2172,7 @@ namespace MM
 		guestLastPos_.clear();
 		guestStuckTicks_.clear();
 		groundFallbackGuests_.clear();
+		groundMarkersTargetSitters_ = 0;
 		waited_ = 0.0f;
 		arrived_ = 0;
 		ceremonyTime_ = 0.0f;
@@ -2171,6 +2182,7 @@ namespace MM
 		closingSpeechDone_ = false;
 		receptionCelebrated_ = false;
 		groundMarkersPlaced_ = false;
+		groundMarkersTargetSitters_ = 0;
 		venueAccessLogged_ = false;
 		venueRealSeats_ = 0;
 		officiantLastPos_ = {};

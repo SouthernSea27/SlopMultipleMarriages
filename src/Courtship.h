@@ -92,6 +92,7 @@ namespace MM
 		void DeleteGroundMarkersNow(const std::vector<RE::FormID>& a_ids);
 		void RetryPendingGroundCleanup();
 		void SpreadJammedGuests(const std::array<RE::TESObjectREFR*, 6>& a_m);
+		[[nodiscard]] bool IsGuestSideA(std::size_t a_index) const;
 		[[nodiscard]] std::vector<RE::FormID> ActiveSitters() const;
 		bool ResolveVenue(int a_index, std::array<RE::TESObjectREFR*, 6>& a_out) const;
 		[[nodiscard]] RE::Actor* Officiant() const;
@@ -127,6 +128,7 @@ namespace MM
 		bool                    closingSpeechDone_{ false };
 		bool                    receptionCelebrated_{ false };
 		bool                    groundMarkersPlaced_{ false };
+		std::size_t             groundMarkersTargetSitters_{ 0 };
 		bool                    venueAccessLogged_{ false };
 		std::size_t             venueRealSeats_{ 0 };
 		RE::NiPoint3            officiantLastPos_{};
