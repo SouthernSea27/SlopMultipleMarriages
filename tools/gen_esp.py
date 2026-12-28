@@ -370,7 +370,7 @@ def build_dialogue(vm, voice_rows, info_map, topic_map):
 
     dial_items.append(Record("DIAL", ID["DIAL_DivorceYes"], [
         sub("EDID", zstr(TOPIC_EDID["FIN_DivorceYes"])), sub("FULL", zstr("Yes, it's over. I want a divorce.")),
-        sub("PNAM", bytes.fromhex(bl["pnam"])), sub("QNAM", u32(ID["QUST_Court"])),
+        sub("PNAM", bytes.fromhex(bl["pnam"])), sub("BNAM", u32(ID["DLBR_Divorce"])), sub("QNAM", u32(ID["QUST_Court"])),
         sub("DATA", bytes.fromhex("00000000")), sub("SNAM", b"CUST"), sub("TIFC", u32(1))]))
     dial_items.append(Group(ID["DIAL_DivorceYes"], 7, [
         simple_info(ID["INFO_DivorceYes"], "I see. Then we have nothing left to say to each other.",
@@ -380,7 +380,7 @@ def build_dialogue(vm, voice_rows, info_map, topic_map):
 
     dial_items.append(Record("DIAL", ID["DIAL_DivorceNo"], [
         sub("EDID", zstr(TOPIC_EDID["FIN_DivorceNo"])), sub("FULL", zstr("Never mind. Forget I said anything.")),
-        sub("PNAM", bytes.fromhex(bl["pnam"])), sub("QNAM", u32(ID["QUST_Court"])),
+        sub("PNAM", bytes.fromhex(bl["pnam"])), sub("BNAM", u32(ID["DLBR_Divorce"])), sub("QNAM", u32(ID["QUST_Court"])),
         sub("DATA", bytes.fromhex("00000000")), sub("SNAM", b"CUST"), sub("TIFC", u32(1))]))
     dial_items.append(Group(ID["DIAL_DivorceNo"], 7, [
         simple_info(ID["INFO_DivorceNo"], "Very well. Let's not speak of it again.",
@@ -608,7 +608,8 @@ def build(vm):
             sub("FULL", zstr(title)),
             sub("MODL", zstr("Clutter\\Books\\Note01.nif")),
             sub("DESC", zstr(body)),
-            sub("DATA", struct.pack("<BBHiIf", 0, 0xFF, 0, -1, 0, 0.0)),
+            sub("DATA", struct.pack("<BBHiIf", 0, 0, 0, -1, 0, 0.0)),
+            sub("INAM", u32(0x0001541B)),  # HighPolyNote01 (vanilla note inventory art)
         ])
 
     books = [

@@ -100,6 +100,7 @@ namespace MM::Forms
 		inline constexpr RE::FormID BriehlRef = 0x000585FC;
 		inline constexpr RE::FormID PotentialFollowerFaction = 0x0005C84D;
 		inline constexpr RE::FormID CurrentFollowerFaction = 0x0005C84E;
+		inline constexpr RE::FormID DialogueFollowerQuest = 0x000750BA;
 		inline constexpr RE::FormID PlayerHousecarlFaction = 0x000A2C8D;
 		inline constexpr RE::FormID JobJarlFaction = 0x00050920;
 		inline constexpr RE::FormID JobStewardFaction = 0x00050922;
@@ -241,6 +242,7 @@ namespace MM::Forms
 		RE::TESFaction*     guestFaction{ nullptr };
 		RE::TESQuest*       weddingQuest{ nullptr };   // SMMWed: engagement journal, venue aliases, guests, ceremony scene
 		RE::TESQuest*       wiCourierQuest{ nullptr };
+		RE::TESQuest*       dialogueFollowerQuest{ nullptr };
 		RE::TESFaction*     potentialFollowerFaction{ nullptr };
 		RE::TESFaction*     riftCrimeFaction{ nullptr };
 		RE::TESBoundObject* thugBase{ nullptr };

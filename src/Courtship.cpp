@@ -340,6 +340,12 @@ namespace MM
 
 	// ------------------------------------------------------------------ load
 
+	bool Courtship::IsWeddingActive() const
+	{
+		std::scoped_lock l(lock_);
+		return stage_ == Stage::kGathering || stage_ == Stage::kCeremony || stage_ == Stage::kReception;
+	}
+
 	void Courtship::OnDataLoaded() {}
 
 	void Courtship::OnGameLoaded()

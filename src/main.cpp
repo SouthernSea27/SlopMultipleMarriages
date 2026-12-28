@@ -15,7 +15,7 @@ namespace
 	constexpr std::uint32_t kCourtshipRecord = 'CRTS';
 	constexpr std::uint32_t kCourtshipVersion = 4;
 	constexpr std::uint32_t kDivorceRecord = 'DIVR';
-	constexpr std::uint32_t kDivorceVersion = 1;
+	constexpr std::uint32_t kDivorceVersion = 2;
 
 	std::atomic<bool> g_inGame{ false };
 

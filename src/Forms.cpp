@@ -45,6 +45,7 @@ namespace MM::Forms
 		r.vanillaSandbox = LookupVanilla<RE::TESPackage>(SandboxCurrentLocation1024);
 		r.templeCell = LookupVanilla<RE::TESObjectCELL>(TempleOfMaraCell);
 		r.wiCourierQuest = LookupVanilla<RE::TESQuest>(WICourierQuest);
+		r.dialogueFollowerQuest = LookupVanilla<RE::TESQuest>(DialogueFollowerQuest);
 		r.potentialFollowerFaction = LookupVanilla<RE::TESFaction>(PotentialFollowerFaction);
 		r.riftCrimeFaction = LookupVanilla<RE::TESFaction>(RiftCrimeFaction);
 		r.thugBase = LookupVanilla<RE::TESBoundObject>(HiredThugBase);

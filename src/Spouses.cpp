@@ -421,6 +421,7 @@ namespace MM
 		list_.push_back(std::move(s));
 		auto& added = list_.back();
 		if (a_apply) Apply(added, true, true);
+		Divorce::Get().OnRemarried(added.refID);
 		Notify(fmt::format("{} is now your spouse ({} in total).", added.name, list_.size()));
 		return added;
 	}
@@ -435,6 +436,7 @@ namespace MM
 		SetRank(a_actor, f.newlywedFaction, 0);
 		SetRank(a_actor, f.askedFaction, -1);
 		Apply(*s, true, !a_deferHome);
+		Divorce::Get().OnRemarried(a_actor->GetFormID());
 		return *s;
 	}
 
@@ -1229,6 +1231,7 @@ namespace MM
 		}
 		Courtship::Get().EndReception();
 		Courtship::Get().ClearEngagement(false);
+		Divorce::Get().ClearAll();
 		std::string joined;
 		for (auto& n : names) joined += (joined.empty() ? "" : ", ") + n;
 		logger::info("Released {} spouse(s)/fiance(s): {}", names.size(), joined);

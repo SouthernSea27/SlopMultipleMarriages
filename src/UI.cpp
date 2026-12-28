@@ -556,6 +556,10 @@ namespace MM::UI
 			if (!debtCard) return;
 
 			TextColored(kYellow, "Pending Marital Annulments");
+			if (!Config().divorcePenalties) {
+				SameLine();
+				TextColored(kGrey, "(Paused — Divorce penalties off)");
+			}
 			ui::HelpText("Settle via Maramal in Riften or directly with the button below to clear the debt and stop hired thugs.");
 			const float now = GameDaysPassed();
 			for (const auto& d : debts) {
@@ -579,7 +583,11 @@ namespace MM::UI
 					break;
 				}
 				case DivorceDebt::State::kDefaulted:
-					status = "Defaulted (wilderness thugs active)";
+					status = "Overdue (wilderness thugs active)";
+					col = kRed;
+					break;
+				case DivorceDebt::State::kRefused:
+					status = "Refused (permanent ban; thugs active)";
 					col = kRed;
 					break;
 				}
@@ -1306,6 +1314,11 @@ namespace MM::UI
 					const char* rankStr = DivorceRankName(c.divorceRelationshipRank);
 					TextWrapped("This ends your marriage with %s. Their relationship becomes %s, and they %s be courted again later.",
 						req.targetName.c_str(), rankStr, c.divorceKeepMarriageable ? "can" : "cannot");
+					if (c.divorcePenalties) {
+						Spacing();
+						TextColored(kYellow, "Divorce penalties are enabled: a courier will deliver an annulment claim for ~%d gold (half your gold).",
+							Divorce::Get().EstimatedPenalty());
+					}
 					Spacing();
 					const RE::FormID targetID = req.targetID;
 					if (Button("Divorce")) {

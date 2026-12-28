@@ -1,5 +1,6 @@
 #include "Divorce.h"
 #include "Config.h"
+#include "Courtship.h"
 #include "Forms.h"
 #include "Native.h"
 #include "Papyrus.h"
@@ -12,8 +13,14 @@ namespace MM
 	namespace
 	{
 		constexpr float kCourierDelayDays = 1.0f;       // ~24 in-game hours after divorce
+		constexpr float kCourierFallbackDays = 3.0f;    // fallback if courier never delivers the notice
 		constexpr float kMaramalGraceDays = 3.0f;       // 3 in-game days to pay Maramal
 		constexpr std::int32_t kMinDebtGold = 100;      // floor if player had < 200 gold at divorce
+
+		std::int32_t RefusalAmount(std::int32_t a_amount)
+		{
+			return (a_amount * 3 + 1) / 2;  // +50%, rounded up
+		}
 
 		class PopupCallback : public RE::IMessageBoxCallback
 		{
@@ -77,19 +84,52 @@ namespace MM
 	{
 		auto* g = Forms::Get().hasAnnulmentDebt;
 		if (!g) return;
+		if (!Config().divorcePenalties) {
+			g->value = 0.0f;
+			return;
+		}
 		const bool hasPayable = std::ranges::any_of(debts_, [](const DivorceDebt& d) {
-			return d.state == DivorceDebt::State::kGracePeriod || d.state == DivorceDebt::State::kDefaulted;
+			return d.state == DivorceDebt::State::kGracePeriod ||
+			       d.state == DivorceDebt::State::kDefaulted ||
+			       d.state == DivorceDebt::State::kRefused;
 		});
 		g->value = hasPayable ? 1.0f : 0.0f;
+	}
+
+	void Divorce::RefreshEstimatedPenalty()
+	{
+		auto& f = Forms::Get();
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		if (!player || !f.gold) return;
+		const std::int32_t halfGold = std::max<std::int32_t>(ItemCount(player, f.gold) / 2, kMinDebtGold);
+		estimatedPenalty_.store(halfGold, std::memory_order_relaxed);
+	}
+
+	void Divorce::ConsumeOneNotice(RE::PlayerCharacter* a_player)
+	{
+		auto& f = Forms::Get();
+		if (a_player && f.annulmentNote && ItemCount(a_player, f.annulmentNote) > 0) {
+			a_player->RemoveItem(f.annulmentNote, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+		}
 	}
 
 	void Divorce::OnGameLoaded()
 	{
 		std::scoped_lock l(lock_);
 		popupOpen_ = false;
-		for (auto id : blockedExSpouses_) {
-			ApplyExSpouseLockout(id);
+		const float now = GameDaysPassed();
+		// Rescue saves (including v2.3.0) where a debt was stuck in kCourierSent without a fallback deadline.
+		for (auto& d : debts_) {
+			if (d.state == DivorceDebt::State::kCourierSent && d.deadlineDay <= 0.0f) {
+				d.deadlineDay = now + kCourierFallbackDays;
+			}
 		}
+		if (Config().divorcePenalties) {
+			for (auto id : blockedExSpouses_) {
+				ApplyExSpouseLockout(id, false);
+			}
+		}
+		RefreshEstimatedPenalty();
 		SyncGlobal();
 	}
 
@@ -124,8 +164,40 @@ namespace MM
 		Notify(fmt::format("A marital annulment notice for {} ({} gold) will be delivered by courier.", a_name, halfGold));
 	}
 
+	void Divorce::OnRemarried(RE::FormID a_ref)
+	{
+		if (!a_ref) return;
+		std::scoped_lock l(lock_);
+		const auto erased = std::erase_if(debts_, [a_ref](const DivorceDebt& d) { return d.spouse == a_ref; });
+		if (erased > 0) {
+			logger::info("Cleared open annulment debt for remarried spouse [{:08X}]", a_ref);
+			SyncGlobal();
+		}
+	}
+
+	void Divorce::ClearAll()
+	{
+		std::scoped_lock l(lock_);
+		auto& f = Forms::Get();
+		for (const auto& d : debts_) {
+			if (blockedExSpouses_.contains(d.spouse)) {
+				if (auto* ex = RE::TESForm::LookupByID<RE::Actor>(d.spouse); ex && !ex->IsDead()) {
+					if (d.hadMarriageFaction && f.potentialMarriage) SetRank(ex, f.potentialMarriage, 0);
+					if (d.hadFollowerFaction && f.potentialFollowerFaction) SetRank(ex, f.potentialFollowerFaction, 0);
+					Native::EvaluateSoon(d.spouse);
+				}
+			}
+		}
+		debts_.clear();
+		blockedExSpouses_.clear();
+		popupOpen_ = false;
+		SyncGlobal();
+		logger::info("Cleared all divorce annulment debts and ex-spouse blocks");
+	}
+
 	void Divorce::OnCourierNoteReceived()
 	{
+		if (!Config().divorcePenalties) return;
 		RE::FormID targetSpouse = 0;
 		{
 			std::scoped_lock l(lock_);
@@ -146,7 +218,7 @@ namespace MM
 	void Divorce::ShowAnnulmentPopup(RE::FormID a_spouse)
 	{
 		std::scoped_lock l(lock_);
-		if (popupOpen_) return;
+		if (popupOpen_ || !Config().divorcePenalties) return;
 		auto it = std::ranges::find_if(debts_, [a_spouse](const DivorceDebt& d) {
 			return d.spouse == a_spouse && d.state == DivorceDebt::State::kCourierSent;
 		});
@@ -163,19 +235,22 @@ namespace MM
 
 		const std::int32_t playerGold = ItemCount(player, f.gold);
 		const bool canPayNow = playerGold >= it->amount;
+		const std::int32_t refusedAmt = RefusalAmount(it->amount);
 
 		const std::string body = fmt::format(
 			"Notice of Marital Annulment\n\n"
 			"On behalf of {}, the Temple of Mara claims half of your gold ({} gold) as marital settlement.\n\n"
-			"Pay now to settle cleanly, ask Maramal for a 3-day grace period, or refuse (which will bar {} from remarriage or following and bring hired thugs).",
-			it->name, it->amount, it->name);
+			"Pay now to settle cleanly, or ask Maramal for 3 days to pay (missing the deadline brings hired thugs until you pay {}).\n\n"
+			"Refusing is final: {} will never remarry or follow you again (even if you pay later), hired thugs will hunt you in the wilderness, "
+			"and calling off the thugs later will cost {} gold (50% more).",
+			it->name, it->amount, it->amount, it->name, refusedAmt);
 
 		std::vector<std::string> buttons;
 		if (canPayNow) {
 			buttons.push_back(fmt::format("Pay Now ({} gold)", it->amount));
 		}
 		buttons.push_back(fmt::format("Pay Maramal within 3 days ({} gold)", it->amount));
-		buttons.push_back("Refuse to Pay");
+		buttons.push_back(fmt::format("Refuse to Pay (permanent; {} gold later)", refusedAmt));
 
 		popupOpen_ = true;
 		if (!ShowChoiceBox(body, buttons, [a_spouse, canPayNow](std::uint8_t idx) {
@@ -183,6 +258,7 @@ namespace MM
 			})) {
 			popupOpen_ = false;
 			logger::warn("Could not open annulment message box; defaulting to 3-day Maramal grace period");
+			ConsumeOneNotice(player);
 			it->state = DivorceDebt::State::kGracePeriod;
 			it->deadlineDay = GameDaysPassed() + kMaramalGraceDays;
 			SyncGlobal();
@@ -197,6 +273,9 @@ namespace MM
 			return d.spouse == a_spouse && d.state == DivorceDebt::State::kCourierSent;
 		});
 		if (it == debts_.end()) return;
+
+		// Remove the delivered notice once a choice is made so it cannot trigger a popup on a future divorce.
+		ConsumeOneNotice(RE::PlayerCharacter::GetSingleton());
 
 		// Map button index: if canPayNow -> 0=PayNow, 1=Grace3Days, 2=Refuse; else -> 0=Grace3Days, 1=Refuse.
 		const int action = a_hadEnoughGold ? static_cast<int>(a_choice) : static_cast<int>(a_choice) + 1;
@@ -221,8 +300,8 @@ namespace MM
 			return;
 		}
 
-		// Refused
-		DefaultDebt(*it);
+		// Refused (explicitly clicked "Refuse to Pay")
+		RefuseDebt(*it);
 	}
 
 	bool Divorce::PayDebt(RE::FormID a_spouse, bool a_viaMaramal)
@@ -244,24 +323,44 @@ namespace MM
 
 		const std::string name = it->name;
 		const std::int32_t amount = it->amount;
-		const bool wasDefaulted = it->state == DivorceDebt::State::kDefaulted;
+		const DivorceDebt::State prevState = it->state;
+		const bool hadMarriage = it->hadMarriageFaction;
+		const bool hadFollower = it->hadFollowerFaction;
 
 		player->RemoveItem(f.gold, amount, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
 		Native::PlayFormSound(Native::kGoldDownSound);
-		if (auto* ex = RE::TESForm::LookupByID<RE::Actor>(a_spouse); ex && !ex->IsDead()) {
+		auto* ex = RE::TESForm::LookupByID<RE::Actor>(a_spouse);
+		if (ex && !ex->IsDead()) {
 			ex->AddObjectToContainer(f.gold, nullptr, amount, nullptr);
 		}
-		// Remove one annulment notice from player inventory if present.
-		if (f.annulmentNote && ItemCount(player, f.annulmentNote) > 0) {
-			player->RemoveItem(f.annulmentNote, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
-		}
+		ConsumeOneNotice(player);
 
 		debts_.erase(it);
+
+		if (prevState == DivorceDebt::State::kDefaulted) {
+			// Missed deadline (never refused): paying lifts the ban and restores pre-ban factions.
+			blockedExSpouses_.erase(a_spouse);
+			if (ex && !ex->IsDead()) {
+				if (hadMarriage && Config().divorceKeepMarriageable && f.potentialMarriage) {
+					SetRank(ex, f.potentialMarriage, 0);
+				}
+				if (hadFollower && f.potentialFollowerFaction) {
+					SetRank(ex, f.potentialFollowerFaction, 0);
+				}
+				SetRelationshipRank(ex, Config().divorceRelationshipRank);
+				Native::EvaluateSoon(a_spouse);
+			}
+		}
+		// kRefused: keep a_spouse in blockedExSpouses_ permanently.
+
 		SyncGlobal();
 
-		logger::info("Annulment debt for {} ({} gold) settled (viaMaramal={}, wasDefaulted={})", name, amount, a_viaMaramal, wasDefaulted);
-		if (wasDefaulted) {
-			Notify(fmt::format("Paid {} gold to settle your annulment with {}. No more hired thugs will be sent.", amount, name));
+		logger::info("Annulment debt for {} ({} gold) settled (viaMaramal={}, prevState={})",
+			name, amount, a_viaMaramal, static_cast<int>(prevState));
+		if (prevState == DivorceDebt::State::kRefused) {
+			Notify(fmt::format("The thugs are called off. {} will never take you back.", name));
+		} else if (prevState == DivorceDebt::State::kDefaulted) {
+			Notify(fmt::format("Paid {} gold to settle your overdue annulment with {}. The thugs are called off.", amount, name));
 		} else if (a_viaMaramal) {
 			Notify(fmt::format("Paid {} gold to Maramal to settle your annulment with {}.", amount, name));
 		} else {
@@ -276,7 +375,9 @@ namespace MM
 		{
 			std::scoped_lock l(lock_);
 			for (const auto& d : debts_) {
-				if (d.state == DivorceDebt::State::kGracePeriod || d.state == DivorceDebt::State::kDefaulted) {
+				if (d.state == DivorceDebt::State::kGracePeriod ||
+				    d.state == DivorceDebt::State::kDefaulted ||
+				    d.state == DivorceDebt::State::kRefused) {
 					target = d.spouse;
 					break;
 				}
@@ -285,17 +386,36 @@ namespace MM
 		if (target) PayDebt(target, true);
 	}
 
-	void Divorce::ApplyExSpouseLockout(RE::FormID a_ref)
+	void Divorce::ApplyExSpouseLockout(RE::FormID a_ref, bool a_notifySff)
 	{
 		auto* actor = RE::TESForm::LookupByID<RE::Actor>(a_ref);
 		if (!actor || actor->IsDead()) return;
 		auto& f = Forms::Get();
+
+		// Properly dismiss active followers before stripping factions.
+		const bool sffManaged = f.sffManaged && FactionRank(actor, f.sffManaged) >= 0;
+		if (sffManaged) {
+			if (a_notifySff) {
+				Notify(fmt::format("{} is managed by Slop Follower Framework — dismiss them in SFF to part ways.",
+					actor->GetDisplayFullName()));
+			}
+		} else if (f.dialogueFollowerQuest) {
+			if (auto* alias = FindRefAlias(f.dialogueFollowerQuest, "Follower");
+				alias && alias->GetActorReference() == actor) {
+				Papyrus::CallMethod(f.dialogueFollowerQuest, "DialogueFollowerScript", "DismissFollower", 0, 0);
+				logger::info("Dismissed vanilla follower {} [{:08X}] via DialogueFollowerScript.DismissFollower(0, 0)",
+					actor->GetDisplayFullName(), a_ref);
+			}
+		}
+
 		if (f.potentialMarriage) SetRank(actor, f.potentialMarriage, -1);
 		if (f.potentialFollowerFaction) SetRank(actor, f.potentialFollowerFaction, -1);
-		if (auto* cf = RE::TESForm::LookupByID<RE::TESFaction>(Forms::Vanilla::CurrentFollowerFaction)) {
-			if (FactionRank(actor, cf) >= 0) {
-				SetRank(actor, cf, -1);
-				if (auto* avo = actor->AsActorValueOwner()) avo->SetActorValue(RE::ActorValue::kWaitingForPlayer, 0.0f);
+		if (!sffManaged) {
+			if (auto* cf = RE::TESForm::LookupByID<RE::TESFaction>(Forms::Vanilla::CurrentFollowerFaction)) {
+				if (FactionRank(actor, cf) >= 0) {
+					SetRank(actor, cf, -1);
+					if (auto* avo = actor->AsActorValueOwner()) avo->SetActorValue(RE::ActorValue::kWaitingForPlayer, 0.0f);
+				}
 			}
 		}
 		Native::EvaluateSoon(a_ref);
@@ -303,27 +423,53 @@ namespace MM
 
 	void Divorce::DefaultDebt(DivorceDebt& a_d)
 	{
+		auto& f = Forms::Get();
+		if (auto* actor = RE::TESForm::LookupByID<RE::Actor>(a_d.spouse); actor && !actor->IsDead()) {
+			a_d.hadMarriageFaction = f.potentialMarriage && FactionRank(actor, f.potentialMarriage) >= 0;
+			a_d.hadFollowerFaction = f.potentialFollowerFaction && FactionRank(actor, f.potentialFollowerFaction) >= 0;
+			SetRelationshipRank(actor, -2);
+		}
 		a_d.state = DivorceDebt::State::kDefaulted;
 		const float intervalDays = std::max(Config().divorceThugIntervalHours, 6.0f) / 24.0f;
-		// First ambush arrives within min(interval, 12 hours) once outdoors in the wilderness.
 		a_d.nextThugDay = GameDaysPassed() + std::min(intervalDays, 0.5f);
 		blockedExSpouses_.insert(a_d.spouse);
 
-		if (auto* actor = RE::TESForm::LookupByID<RE::Actor>(a_d.spouse); actor && !actor->IsDead()) {
-			SetRelationshipRank(actor, -2);
-		}
-		ApplyExSpouseLockout(a_d.spouse);
+		ApplyExSpouseLockout(a_d.spouse, true);
 		SyncGlobal();
 
-		logger::info("Annulment for {} [{:08X}] defaulted ({} gold): ex-spouse barred and thugs scheduled",
+		logger::info("Annulment for {} [{:08X}] overdue ({} gold): ex-spouse barred until paid and thugs scheduled",
 			a_d.name, a_d.spouse, a_d.amount);
-		Notify(fmt::format("You defaulted on your annulment with {} ({} gold). Expect hired thugs in the wilderness—or pay Maramal to call them off.",
+		Notify(fmt::format("Your annulment with {} ({} gold) is overdue. Expect hired thugs in the wilderness until you pay Maramal (or via the F8 menu).",
+			a_d.name, a_d.amount));
+	}
+
+	void Divorce::RefuseDebt(DivorceDebt& a_d)
+	{
+		auto& f = Forms::Get();
+		if (auto* actor = RE::TESForm::LookupByID<RE::Actor>(a_d.spouse); actor && !actor->IsDead()) {
+			a_d.hadMarriageFaction = f.potentialMarriage && FactionRank(actor, f.potentialMarriage) >= 0;
+			a_d.hadFollowerFaction = f.potentialFollowerFaction && FactionRank(actor, f.potentialFollowerFaction) >= 0;
+			SetRelationshipRank(actor, -2);
+		}
+		a_d.amount = RefusalAmount(a_d.amount);
+		a_d.state = DivorceDebt::State::kRefused;
+		const float intervalDays = std::max(Config().divorceThugIntervalHours, 6.0f) / 24.0f;
+		a_d.nextThugDay = GameDaysPassed() + std::min(intervalDays, 0.5f);
+		blockedExSpouses_.insert(a_d.spouse);
+
+		ApplyExSpouseLockout(a_d.spouse, true);
+		SyncGlobal();
+
+		logger::info("Annulment for {} [{:08X}] refused (raised to {} gold): permanently barred and thugs scheduled",
+			a_d.name, a_d.spouse, a_d.amount);
+		Notify(fmt::format("You refused your annulment with {}. They will never take you back, and calling off the thugs now costs {} gold.",
 			a_d.name, a_d.amount));
 	}
 
 	bool Divorce::IsWildernessSafeForThugs(RE::PlayerCharacter* a_player) const
 	{
 		if (!a_player || PlayerBusy() || a_player->IsInCombat() || a_player->IsInMidair()) return false;
+		if (Courtship::Get().IsWeddingActive()) return false;
 		auto* cell = a_player->GetParentCell();
 		if (!cell || cell->IsInteriorCell() || !cell->IsAttached()) return false;
 		if (auto* loc = a_player->GetCurrentLocation()) {
@@ -371,7 +517,7 @@ namespace MM
 			Papyrus::CallMethod(thug, "Actor", "StartCombat", static_cast<RE::Actor*>(player));
 			++spawned;
 		}
-		logger::info("Spawned {} hired thug(s) in the wilderness for defaulted annulment with {} ({} gold)",
+		logger::info("Spawned {} hired thug(s) in the wilderness for unpaid annulment with {} ({} gold)",
 			spawned, a_d.name, a_d.amount);
 		if (spawned > 0) {
 			Notify(fmt::format("Hired thugs sent by {} have caught up with you!", a_d.name));
@@ -408,6 +554,12 @@ namespace MM
 	void Divorce::Update()
 	{
 		std::scoped_lock l(lock_);
+		RefreshEstimatedPenalty();
+
+		if (!Config().divorcePenalties) {
+			SyncGlobal();
+			return;
+		}
 		if (debts_.empty()) {
 			SyncGlobal();
 			return;
@@ -417,15 +569,18 @@ namespace MM
 		auto* player = RE::PlayerCharacter::GetSingleton();
 		const float now = GameDaysPassed();
 
-		// Clear debts whose ex-spouse died while unloaded / outside DeathSink.
+		// Clear debts whose ex-spouse died while unloaded (loaded actors are handled by DeathSink so bounties are never missed).
 		for (auto it = debts_.begin(); it != debts_.end();) {
-			if (auto* ex = RE::TESForm::LookupByID<RE::Actor>(it->spouse); ex && ex->IsDead()) {
-				logger::info("Ex-spouse {} [{:08X}] found dead during tick: clearing annulment debt", it->name, it->spouse);
+			if (auto* ex = RE::TESForm::LookupByID<RE::Actor>(it->spouse); ex && ex->IsDead() && !ex->Is3DLoaded()) {
+				logger::info("Unloaded ex-spouse {} [{:08X}] found dead during tick: clearing annulment debt", it->name, it->spouse);
 				it = debts_.erase(it);
 			} else {
 				++it;
 			}
 		}
+
+		bool spawnedThisTick = false;
+		const float intervalDays = std::max(Config().divorceThugIntervalHours, 6.0f) / 24.0f;
 
 		for (auto& d : debts_) {
 			switch (d.state) {
@@ -433,16 +588,25 @@ namespace MM
 				if (now >= d.triggerDay && !PlayerBusy()) {
 					if (f.wiCourierQuest && f.annulmentNote) {
 						Papyrus::CallMethod(f.wiCourierQuest, "WICourierScript", "AddItemToContainer",
-							static_cast<RE::TESForm*>(f.annulmentNote));
+							static_cast<RE::TESForm*>(f.annulmentNote), 1);
 						d.state = DivorceDebt::State::kCourierSent;
-						logger::info("Dispatched WICourier with annulment notice for {} ({} gold)", d.name, d.amount);
+						d.deadlineDay = now + kCourierFallbackDays;
+						logger::info("Dispatched WICourier with annulment notice for {} ({} gold; fallback day {:.2f})",
+							d.name, d.amount, d.deadlineDay);
 					}
 				}
 				break;
 			case DivorceDebt::State::kCourierSent:
-				// If the player somehow already has the notice in inventory (e.g. saved mid-delivery), show popup.
+				// If the player already has the notice in inventory (e.g. saved mid-delivery), show popup.
 				if (!popupOpen_ && player && f.annulmentNote && ItemCount(player, f.annulmentNote) > 0 && !PlayerBusy()) {
 					ShowAnnulmentPopup(d.spouse);
+				} else if (d.deadlineDay > 0.0f && now >= d.deadlineDay && !PlayerBusy()) {
+					// Fallback if the courier never caught up with the player after ~3 days.
+					d.state = DivorceDebt::State::kGracePeriod;
+					d.deadlineDay = now + kMaramalGraceDays;
+					logger::info("Courier fallback triggered for {} ({} gold): starting 3-day Maramal grace period", d.name, d.amount);
+					Notify(fmt::format("Your annulment notice for {} ({} gold) was not delivered in time. You have 3 days to pay Maramal (or via the F8 menu).",
+						d.name, d.amount));
 				}
 				break;
 			case DivorceDebt::State::kGracePeriod:
@@ -451,9 +615,16 @@ namespace MM
 				}
 				break;
 			case DivorceDebt::State::kDefaulted:
+			case DivorceDebt::State::kRefused:
 				if (now >= d.nextThugDay && IsWildernessSafeForThugs(player)) {
-					SpawnWildernessThugs(d);
-					d.nextThugDay = now + std::max(Config().divorceThugIntervalHours, 6.0f) / 24.0f;
+					if (!spawnedThisTick) {
+						SpawnWildernessThugs(d);
+						d.nextThugDay = now + intervalDays;
+						spawnedThisTick = true;
+					} else {
+						// Stagger additional unpaid debts so two ex-spouses never ambush in the same moment.
+						d.nextThugDay = now + (1.0f / 24.0f);
+					}
 				}
 				break;
 			}
@@ -471,6 +642,11 @@ namespace MM
 	{
 		std::scoped_lock l(lock_);
 		return std::ranges::any_of(debts_, [a_ref](const DivorceDebt& d) { return d.spouse == a_ref; });
+	}
+
+	std::int32_t Divorce::EstimatedPenalty() const
+	{
+		return estimatedPenalty_.load(std::memory_order_relaxed);
 	}
 
 	std::vector<DivorceDebt> Divorce::Snapshot() const
@@ -491,6 +667,8 @@ namespace MM
 			a_intfc->WriteRecordData(d.triggerDay);
 			a_intfc->WriteRecordData(d.deadlineDay);
 			a_intfc->WriteRecordData(d.nextThugDay);
+			a_intfc->WriteRecordData(static_cast<std::uint8_t>(d.hadMarriageFaction ? 1 : 0));
+			a_intfc->WriteRecordData(static_cast<std::uint8_t>(d.hadFollowerFaction ? 1 : 0));
 		}
 		a_intfc->WriteRecordData(static_cast<std::uint32_t>(blockedExSpouses_.size()));
 		for (auto id : blockedExSpouses_) {
@@ -502,7 +680,7 @@ namespace MM
 	{
 		std::scoped_lock l(lock_);
 		Revert();
-		if (a_version != 1) return;
+		if (a_version != 1 && a_version != 2) return;
 		auto resolve = [&](RE::FormID a_old) -> RE::FormID {
 			RE::FormID id = 0;
 			return a_old && a_intfc->ResolveFormID(a_old, id) ? id : 0;
@@ -520,9 +698,18 @@ namespace MM
 			a_intfc->ReadRecordData(d.triggerDay);
 			a_intfc->ReadRecordData(d.deadlineDay);
 			a_intfc->ReadRecordData(d.nextThugDay);
+			if (a_version >= 2) {
+				std::uint8_t hadM = 0, hadF = 0;
+				a_intfc->ReadRecordData(hadM);
+				a_intfc->ReadRecordData(hadF);
+				d.hadMarriageFaction = hadM != 0;
+				d.hadFollowerFaction = hadF != 0;
+			}
 			if (const auto id = resolve(raw)) {
 				d.spouse = id;
-				d.state = static_cast<DivorceDebt::State>(std::clamp(st, 0, 3));
+				// v1 stored only states 0..3; v1 kDefaulted (3) maps to missed-deadline kDefaulted.
+				const std::int32_t maxSt = a_version >= 2 ? 4 : 3;
+				d.state = static_cast<DivorceDebt::State>(std::clamp(st, 0, maxSt));
 				debts_.push_back(std::move(d));
 			}
 		}

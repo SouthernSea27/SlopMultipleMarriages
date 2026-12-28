@@ -66,6 +66,7 @@ namespace MM
 		// any thread
 		[[nodiscard]] RE::Actor*      Fiance() const;
 		[[nodiscard]] CourtshipStatus Status() const;
+		[[nodiscard]] bool            IsWeddingActive() const;
 
 		void Save(SKSE::SerializationInterface* a_intfc) const;
 		void Load(SKSE::SerializationInterface* a_intfc, std::uint32_t a_version);
