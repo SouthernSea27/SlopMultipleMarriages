@@ -82,18 +82,23 @@ namespace MM
 
 	void Divorce::SyncGlobal()
 	{
+		std::scoped_lock l(lock_);
 		auto* g = Forms::Get().hasAnnulmentDebt;
 		if (!g) return;
 		if (!Config().divorcePenalties) {
 			g->value = 0.0f;
 			return;
 		}
-		const bool hasPayable = std::ranges::any_of(debts_, [](const DivorceDebt& d) {
-			return d.state == DivorceDebt::State::kGracePeriod ||
-			       d.state == DivorceDebt::State::kDefaulted ||
-			       d.state == DivorceDebt::State::kRefused;
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* gold = Forms::Get().gold;
+		const std::int32_t playerGold = (player && gold) ? ItemCount(player, gold) : 0;
+		const bool hasAffordable = std::ranges::any_of(debts_, [playerGold](const DivorceDebt& d) {
+			return (d.state == DivorceDebt::State::kGracePeriod ||
+			        d.state == DivorceDebt::State::kDefaulted ||
+			        d.state == DivorceDebt::State::kRefused) &&
+			       playerGold >= d.amount;
 		});
-		g->value = hasPayable ? 1.0f : 0.0f;
+		g->value = hasAffordable ? 1.0f : 0.0f;
 	}
 
 	void Divorce::RefreshEstimatedPenalty()
@@ -246,7 +251,7 @@ namespace MM
 			// Leftover notice delivered after the debt was already paid or fell back to Maramal.
 			ConsumeOneNotice(RE::PlayerCharacter::GetSingleton());
 			if (hasOpenPayableDebt) {
-				Notify("The annulment notice arrived late — you can settle your open annulment with Maramal or in the F8 menu.");
+				Notify("The annulment notice arrived late - you can settle your open annulment with Maramal or in the F8 menu.");
 			} else {
 				Notify("The annulment notice is outdated and was discarded.");
 			}
@@ -414,21 +419,85 @@ namespace MM
 		return true;
 	}
 
-	void Divorce::PayOldestViaMaramal()
+	void Divorce::OpenMaramalSettlement()
 	{
-		RE::FormID target = 0;
-		{
-			std::scoped_lock l(lock_);
-			for (const auto& d : debts_) {
-				if (d.state == DivorceDebt::State::kGracePeriod ||
-				    d.state == DivorceDebt::State::kDefaulted ||
-				    d.state == DivorceDebt::State::kRefused) {
-					target = d.spouse;
-					break;
-				}
+		std::scoped_lock l(lock_);
+		if (popupOpen_ || !Config().divorcePenalties) return;
+
+		auto& f = Forms::Get();
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		if (!player || !f.gold) return;
+
+		const std::int32_t playerGold = ItemCount(player, f.gold);
+		const float now = GameDaysPassed();
+
+		std::vector<const DivorceDebt*> payable;
+		for (const auto& d : debts_) {
+			if (d.state == DivorceDebt::State::kGracePeriod ||
+			    d.state == DivorceDebt::State::kDefaulted ||
+			    d.state == DivorceDebt::State::kRefused) {
+				payable.push_back(&d);
 			}
 		}
-		if (target) PayDebt(target, true);
+		if (payable.empty()) {
+			SyncGlobal();
+			return;
+		}
+
+		std::string body = "Settle Marital Annulment\n\n";
+		std::vector<RE::FormID> affordableIds;
+		std::vector<std::string> buttons;
+		constexpr std::size_t kMaxButtons = 8;
+
+		for (const auto* d : payable) {
+			std::string detail;
+			if (d->state == DivorceDebt::State::kGracePeriod) {
+				const float hrs = std::max(0.0f, (d->deadlineDay - now) * 24.0f);
+				detail = fmt::format("{:.0f} h left", hrs);
+			} else if (d->state == DivorceDebt::State::kDefaulted) {
+				detail = "overdue - lifts ban & stops thugs";
+			} else {
+				detail = "refused - stops thugs only";
+			}
+
+			if (playerGold >= d->amount) {
+				body += fmt::format("- {}: {} gold ({})\n", d->name, d->amount, detail);
+				if (affordableIds.size() < kMaxButtons) {
+					affordableIds.push_back(d->spouse);
+					buttons.push_back(fmt::format("Pay {} ({} gold)", d->name, d->amount));
+				}
+			} else {
+				body += fmt::format("- {}: {} gold ({}; need {} more)\n",
+					d->name, d->amount, detail, d->amount - playerGold);
+			}
+		}
+		body += fmt::format("\nYour gold: {}", playerGold);
+
+		if (affordableIds.empty()) {
+			SyncGlobal();
+			Notify(fmt::format("You don't have enough gold to settle any open annulment (you have {} gold).", playerGold));
+			return;
+		}
+
+		buttons.push_back("Not right now");
+		popupOpen_ = true;
+		if (!ShowChoiceBox(body, buttons, [choices = std::move(affordableIds)](std::uint8_t idx) {
+				Divorce::Get().HandleMaramalChoice(choices, idx);
+			})) {
+			popupOpen_ = false;
+			Notify("Could not open the annulment menu. You can settle in the F8 menu.");
+		}
+	}
+
+	void Divorce::HandleMaramalChoice(std::vector<RE::FormID> a_choices, std::uint8_t a_idx)
+	{
+		{
+			std::scoped_lock l(lock_);
+			popupOpen_ = false;
+		}
+		if (a_idx < a_choices.size()) {
+			PayDebt(a_choices[a_idx], true);
+		}
 	}
 
 	void Divorce::ApplyExSpouseLockout(RE::FormID a_ref, bool a_notifySff)
@@ -441,7 +510,7 @@ namespace MM
 		const bool sffManaged = f.sffManaged && FactionRank(actor, f.sffManaged) >= 0;
 		if (sffManaged) {
 			if (a_notifySff) {
-				Notify(fmt::format("{} is managed by Slop Follower Framework — dismiss them in SFF to part ways.",
+				Notify(fmt::format("{} is managed by Slop Follower Framework - dismiss them in SFF to part ways.",
 					actor->GetDisplayFullName()));
 			}
 		} else if (f.dialogueFollowerQuest) {
@@ -675,7 +744,7 @@ namespace MM
 			if (!stillManagedName.empty()) {
 				if (++sffRemindTicks_ >= 120 && !PlayerBusy()) {
 					sffRemindTicks_ = 0;
-					Notify(fmt::format("{} is barred from following you — dismiss them in Slop Follower Framework to part ways.",
+					Notify(fmt::format("{} is barred from following you - dismiss them in Slop Follower Framework to part ways.",
 						stillManagedName));
 				}
 			} else {

@@ -558,7 +558,7 @@ namespace MM::UI
 			TextColored(kYellow, "Pending Marital Annulments");
 			if (!Config().divorcePenalties) {
 				SameLine();
-				TextColored(kGrey, "(Paused — Divorce penalties off)");
+				TextColored(kGrey, "(Paused - Divorce penalties off)");
 			}
 			ui::HelpText("Settle via Maramal in Riften or directly with the button below to clear the debt and stop hired thugs.");
 			const float now = GameDaysPassed();
@@ -591,7 +591,7 @@ namespace MM::UI
 					col = kRed;
 					break;
 				}
-				Text("%s — %d gold  ", d.name.c_str(), d.amount);
+				Text("%s - %d gold  ", d.name.c_str(), d.amount);
 				SameLine();
 				TextColored(col, "(%s)", status.c_str());
 				SameLine();

@@ -554,7 +554,7 @@ namespace MM
 		case Topic::FIN_DivorceNo:
 			break;
 		case Topic::PayAnnulment:
-			Divorce::Get().PayOldestViaMaramal();
+			Divorce::Get().OpenMaramalSettlement();
 			break;
 		default:
 			if (std::string_view(key).starts_with("FIN_")) Spouses::Get().OnSpouseTopic(a_speaker, key);
@@ -573,6 +573,7 @@ namespace MM
 		Native::PlayFormSound(Native::kGoldDownSound);
 		permission_ = true;
 		SyncGlobals();
+		Divorce::Get().SyncGlobal();
 		logger::info("Remarriage permission bought for {} gold", price);
 		Notify(fmt::format("You donated {} gold to the Temple of Mara. You may propose to someone new.", price));
 	}

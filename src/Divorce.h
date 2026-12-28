@@ -37,7 +37,8 @@ namespace MM
 		void OnCourierNoteReceived();                                    // called when player receives SMMAnnulmentNote
 		void OnActorDeath(RE::Actor* a_victim, RE::Actor* a_killer);     // called from DeathSink
 		bool PayDebt(RE::FormID a_spouse, bool a_viaMaramal = false);
-		void PayOldestViaMaramal();
+		void OpenMaramalSettlement();
+		void SyncGlobal();
 		void ClearAll();                                                 // called from Spouses::ReleaseAll
 
 		// any thread
@@ -52,11 +53,11 @@ namespace MM
 		void Revert();
 
 	private:
-		void SyncGlobal();
 		void RefreshEstimatedPenalty();
 		void ConsumeOneNotice(RE::PlayerCharacter* a_player);
 		void ShowAnnulmentPopup(RE::FormID a_spouse);
 		void HandlePopupChoice(RE::FormID a_spouse, bool a_hadEnoughGold, std::uint8_t a_choice);
+		void HandleMaramalChoice(std::vector<RE::FormID> a_choices, std::uint8_t a_idx);
 		void DefaultDebt(DivorceDebt& a_d);
 		void RefuseDebt(DivorceDebt& a_d);
 		void ApplyExSpouseLockout(RE::FormID a_ref, bool a_notifySff = false);
