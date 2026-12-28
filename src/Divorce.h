@@ -66,7 +66,10 @@ namespace MM
 		mutable std::recursive_mutex       lock_;
 		std::vector<DivorceDebt>           debts_;
 		std::unordered_set<RE::FormID>     blockedExSpouses_;
+		std::unordered_set<RE::FormID>     sffBlockedPrev_;
 		std::atomic<std::int32_t>          estimatedPenalty_{ 100 };
+		float                              pausedAtDay_{ -1.0f };
+		int                                sffRemindTicks_{ 0 };
 		bool                               popupOpen_{ false };
 	};
 }

@@ -117,6 +117,8 @@ namespace MM
 	{
 		std::scoped_lock l(lock_);
 		popupOpen_ = false;
+		sffBlockedPrev_.clear();
+		sffRemindTicks_ = 0;
 		const float now = GameDaysPassed();
 		// Rescue saves (including v2.3.0) where a debt was stuck in kCourierSent without a fallback deadline.
 		for (auto& d : debts_) {
@@ -124,10 +126,17 @@ namespace MM
 				d.deadlineDay = now + kCourierFallbackDays;
 			}
 		}
+		auto& f = Forms::Get();
 		if (Config().divorcePenalties) {
+			pausedAtDay_ = -1.0f;
 			for (auto id : blockedExSpouses_) {
+				if (auto* a = RE::TESForm::LookupByID<RE::Actor>(id); a && !a->IsDead() && f.sffManaged && FactionRank(a, f.sffManaged) >= 0) {
+					sffBlockedPrev_.insert(id);
+				}
 				ApplyExSpouseLockout(id, false);
 			}
+		} else {
+			pausedAtDay_ = debts_.empty() ? -1.0f : now;
 		}
 		RefreshEstimatedPenalty();
 		SyncGlobal();
@@ -168,9 +177,12 @@ namespace MM
 	{
 		if (!a_ref) return;
 		std::scoped_lock l(lock_);
-		const auto erased = std::erase_if(debts_, [a_ref](const DivorceDebt& d) { return d.spouse == a_ref; });
-		if (erased > 0) {
-			logger::info("Cleared open annulment debt for remarried spouse [{:08X}]", a_ref);
+		const auto erasedDebt = std::erase_if(debts_, [a_ref](const DivorceDebt& d) { return d.spouse == a_ref; });
+		const auto erasedBlock = blockedExSpouses_.erase(a_ref);
+		sffBlockedPrev_.erase(a_ref);
+		if (erasedDebt > 0 || erasedBlock > 0) {
+			logger::info("Cleared annulment state for remarried spouse [{:08X}] (debt={}, block={})",
+				a_ref, erasedDebt, erasedBlock);
 			SyncGlobal();
 		}
 	}
@@ -190,6 +202,9 @@ namespace MM
 		}
 		debts_.clear();
 		blockedExSpouses_.clear();
+		sffBlockedPrev_.clear();
+		pausedAtDay_ = -1.0f;
+		sffRemindTicks_ = 0;
 		popupOpen_ = false;
 		SyncGlobal();
 		logger::info("Cleared all divorce annulment debts and ex-spouse blocks");
@@ -197,7 +212,6 @@ namespace MM
 
 	void Divorce::OnCourierNoteReceived()
 	{
-		if (!Config().divorcePenalties) return;
 		RE::FormID targetSpouse = 0;
 		{
 			std::scoped_lock l(lock_);
@@ -208,7 +222,13 @@ namespace MM
 				}
 			}
 		}
-		if (!targetSpouse) return;
+		if (!targetSpouse) {
+			// Leftover notice delivered after the debt was already paid or fell back to Maramal.
+			ConsumeOneNotice(RE::PlayerCharacter::GetSingleton());
+			Notify("The annulment notice is outdated and was discarded.");
+			return;
+		}
+		if (!Config().divorcePenalties) return;
 		// Wait briefly so the courier's dialogue menu can close before showing the settlement popup.
 		Later(700ms, [targetSpouse]() {
 			Divorce::Get().ShowAnnulmentPopup(targetSpouse);
@@ -340,6 +360,7 @@ namespace MM
 		if (prevState == DivorceDebt::State::kDefaulted) {
 			// Missed deadline (never refused): paying lifts the ban and restores pre-ban factions.
 			blockedExSpouses_.erase(a_spouse);
+			sffBlockedPrev_.erase(a_spouse);
 			if (ex && !ex->IsDead()) {
 				if (hadMarriage && Config().divorceKeepMarriageable && f.potentialMarriage) {
 					SetRank(ex, f.potentialMarriage, 0);
@@ -433,6 +454,9 @@ namespace MM
 		const float intervalDays = std::max(Config().divorceThugIntervalHours, 6.0f) / 24.0f;
 		a_d.nextThugDay = GameDaysPassed() + std::min(intervalDays, 0.5f);
 		blockedExSpouses_.insert(a_d.spouse);
+		if (auto* actor = RE::TESForm::LookupByID<RE::Actor>(a_d.spouse); actor && !actor->IsDead() && f.sffManaged && FactionRank(actor, f.sffManaged) >= 0) {
+			sffBlockedPrev_.insert(a_d.spouse);
+		}
 
 		ApplyExSpouseLockout(a_d.spouse, true);
 		SyncGlobal();
@@ -456,6 +480,9 @@ namespace MM
 		const float intervalDays = std::max(Config().divorceThugIntervalHours, 6.0f) / 24.0f;
 		a_d.nextThugDay = GameDaysPassed() + std::min(intervalDays, 0.5f);
 		blockedExSpouses_.insert(a_d.spouse);
+		if (auto* actor = RE::TESForm::LookupByID<RE::Actor>(a_d.spouse); actor && !actor->IsDead() && f.sffManaged && FactionRank(actor, f.sffManaged) >= 0) {
+			sffBlockedPrev_.insert(a_d.spouse);
+		}
 
 		ApplyExSpouseLockout(a_d.spouse, true);
 		SyncGlobal();
@@ -538,6 +565,11 @@ namespace MM
 		debts_.erase(it);
 		SyncGlobal();
 
+		if (!Config().divorcePenalties) {
+			logger::info("Ex-spouse {} [{:08X}] died while divorce penalties are off: cleared annulment debt without bounty", name, id);
+			return;
+		}
+
 		if (a_killer && a_killer->IsPlayerRef()) {
 			if (auto* cf = ResolveHoldCrimeFaction(a_victim)) {
 				Papyrus::CallMethod(cf, "Faction", "ModCrimeGold", amount, false);
@@ -555,19 +587,68 @@ namespace MM
 	{
 		std::scoped_lock l(lock_);
 		RefreshEstimatedPenalty();
+		const float now = GameDaysPassed();
 
 		if (!Config().divorcePenalties) {
+			if (pausedAtDay_ < 0.0f && !debts_.empty()) {
+				pausedAtDay_ = now;
+			}
 			SyncGlobal();
 			return;
 		}
-		if (debts_.empty()) {
-			SyncGlobal();
-			return;
+
+		// Shift open deadlines forward by the time Divorce penalties was switched off.
+		if (pausedAtDay_ >= 0.0f) {
+			const float delta = std::max(0.0f, now - pausedAtDay_);
+			pausedAtDay_ = -1.0f;
+			if (delta > 0.0f) {
+				for (auto& d : debts_) {
+					if (d.triggerDay > 0.0f) d.triggerDay += delta;
+					if (d.deadlineDay > 0.0f) d.deadlineDay += delta;
+					if (d.nextThugDay > 0.0f) d.nextThugDay += delta;
+				}
+				logger::info("Divorce penalties resumed after {:.2f} in-game day(s) paused; shifted open deadlines forward", delta);
+			}
 		}
 
 		auto& f = Forms::Get();
 		auto* player = RE::PlayerCharacter::GetSingleton();
-		const float now = GameDaysPassed();
+
+		// Monitor barred ex-spouses managed by SFF: remind periodically while still managed,
+		// and immediately reapply lockout as soon as SFF dismisses them.
+		if (f.sffManaged && !blockedExSpouses_.empty()) {
+			std::string stillManagedName;
+			for (auto id : blockedExSpouses_) {
+				auto* ex = RE::TESForm::LookupByID<RE::Actor>(id);
+				if (!ex || ex->IsDead()) {
+					sffBlockedPrev_.erase(id);
+					continue;
+				}
+				const bool managed = FactionRank(ex, f.sffManaged) >= 0;
+				if (managed) {
+					sffBlockedPrev_.insert(id);
+					if (stillManagedName.empty()) stillManagedName = ex->GetDisplayFullName();
+				} else if (sffBlockedPrev_.erase(id) > 0) {
+					logger::info("Barred ex-spouse {} [{:08X}] left SFF: reapplying lockout immediately",
+						ex->GetDisplayFullName(), id);
+					ApplyExSpouseLockout(id, false);
+				}
+			}
+			if (!stillManagedName.empty()) {
+				if (++sffRemindTicks_ >= 120 && !PlayerBusy()) {
+					sffRemindTicks_ = 0;
+					Notify(fmt::format("{} is barred from following you — dismiss them in Slop Follower Framework to part ways.",
+						stillManagedName));
+				}
+			} else {
+				sffRemindTicks_ = 0;
+			}
+		}
+
+		if (debts_.empty()) {
+			SyncGlobal();
+			return;
+		}
 
 		// Clear debts whose ex-spouse died while unloaded (loaded actors are handled by DeathSink so bounties are never missed).
 		for (auto it = debts_.begin(); it != debts_.end();) {
@@ -726,6 +807,9 @@ namespace MM
 		std::scoped_lock l(lock_);
 		debts_.clear();
 		blockedExSpouses_.clear();
+		sffBlockedPrev_.clear();
+		pausedAtDay_ = -1.0f;
+		sffRemindTicks_ = 0;
 		popupOpen_ = false;
 	}
 }
