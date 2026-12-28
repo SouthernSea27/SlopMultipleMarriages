@@ -38,7 +38,8 @@ namespace MM
 			std::function<void(std::uint8_t)> fn_;
 		};
 
-		bool ShowChoiceBox(const std::string& a_body, const std::vector<std::string>& a_buttons, std::function<void(std::uint8_t)> a_cb)
+		bool ShowChoiceBox(const std::string& a_body, const std::vector<std::string>& a_buttons,
+			std::function<void(std::uint8_t)> a_cb, std::int32_t a_cancelOption = -1)
 		{
 			auto* factory = RE::MessageDataFactoryManager::GetSingleton();
 			auto* uiStr = RE::InterfaceStrings::GetSingleton();
@@ -51,6 +52,7 @@ namespace MM
 			for (const auto& b : a_buttons) {
 				data->buttonText.push_back(b.c_str());
 			}
+			data->unk3C = a_cancelOption;  // cancelOptionIndex
 			data->callback = RE::make_smart<PopupCallback>(std::move(a_cb));
 			queue->AddMessage(RE::MessageBoxMenu::MENU_NAME, RE::UI_MESSAGE_TYPE::kShow, data);
 			return true;
@@ -298,13 +300,14 @@ namespace MM
 		if (canPayNow) {
 			buttons.push_back(fmt::format("Pay Now ({} gold)", it->amount));
 		}
+		const auto cancelIdx = static_cast<std::int32_t>(buttons.size());
 		buttons.push_back(fmt::format("Pay Maramal within 3 days ({} gold)", it->amount));
 		buttons.push_back(fmt::format("Refuse to Pay (permanent; {} gold later)", refusedAmt));
 
 		popupOpen_ = true;
 		if (!ShowChoiceBox(body, buttons, [a_spouse, canPayNow](std::uint8_t idx) {
 				Divorce::Get().HandlePopupChoice(a_spouse, canPayNow, idx);
-			})) {
+			}, cancelIdx)) {
 			popupOpen_ = false;
 			logger::warn("Could not open annulment message box; defaulting to 3-day Maramal grace period");
 			ConsumeOneNotice(player);
@@ -335,7 +338,7 @@ namespace MM
 				it->state = DivorceDebt::State::kGracePeriod;
 				it->deadlineDay = GameDaysPassed() + kMaramalGraceDays;
 				SyncGlobal();
-				Notify(fmt::format("Not enough gold right now. You have 3 days to pay {} gold to Maramal (or via the F8 menu).", it->amount));
+				Notify(fmt::format("Not enough gold right now. You have 3 days to pay {} gold to Maramal (bring the full amount, or pay via the F8 menu).", it->amount));
 			}
 			return;
 		}
@@ -344,7 +347,7 @@ namespace MM
 			it->deadlineDay = GameDaysPassed() + kMaramalGraceDays;
 			SyncGlobal();
 			logger::info("Annulment for {} deferred to Maramal (3 days, {} gold)", it->name, it->amount);
-			Notify(fmt::format("You have 3 days to pay {} gold to Maramal (or via the F8 menu) to settle your annulment with {}.",
+			Notify(fmt::format("You have 3 days to pay {} gold to Maramal (bring the full amount, or pay via the F8 menu) to settle your annulment with {}.",
 				it->amount, it->name));
 			return;
 		}
@@ -479,11 +482,12 @@ namespace MM
 			return;
 		}
 
+		const auto cancelIdx = static_cast<std::int32_t>(buttons.size());
 		buttons.push_back("Not right now");
 		popupOpen_ = true;
 		if (!ShowChoiceBox(body, buttons, [choices = std::move(affordableIds)](std::uint8_t idx) {
 				Divorce::Get().HandleMaramalChoice(choices, idx);
-			})) {
+			}, cancelIdx)) {
 			popupOpen_ = false;
 			Notify("Could not open the annulment menu. You can settle in the F8 menu.");
 		}
@@ -793,7 +797,7 @@ namespace MM
 					d.state = DivorceDebt::State::kGracePeriod;
 					d.deadlineDay = now + kMaramalGraceDays;
 					logger::info("Courier fallback triggered for {} ({} gold): starting 3-day Maramal grace period", d.name, d.amount);
-					Notify(fmt::format("Your annulment notice for {} ({} gold) was not delivered in time. You have 3 days to pay Maramal (or via the F8 menu).",
+					Notify(fmt::format("Your annulment notice for {} ({} gold) was not delivered in time. You have 3 days to pay Maramal (bring the full amount, or pay via the F8 menu).",
 						d.name, d.amount));
 				}
 				break;
