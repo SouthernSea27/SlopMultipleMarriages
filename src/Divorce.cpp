@@ -177,12 +177,26 @@ namespace MM
 	{
 		if (!a_ref) return;
 		std::scoped_lock l(lock_);
+		auto& f = Forms::Get();
+		bool restoreFollower = false;
+		for (const auto& d : debts_) {
+			if (d.spouse == a_ref && d.hadFollowerFaction) {
+				restoreFollower = true;
+				break;
+			}
+		}
 		const auto erasedDebt = std::erase_if(debts_, [a_ref](const DivorceDebt& d) { return d.spouse == a_ref; });
 		const auto erasedBlock = blockedExSpouses_.erase(a_ref);
 		sffBlockedPrev_.erase(a_ref);
+		if (restoreFollower && f.potentialFollowerFaction) {
+			if (auto* ex = RE::TESForm::LookupByID<RE::Actor>(a_ref); ex && !ex->IsDead()) {
+				SetRank(ex, f.potentialFollowerFaction, 0);
+				Native::EvaluateSoon(a_ref);
+			}
+		}
 		if (erasedDebt > 0 || erasedBlock > 0) {
-			logger::info("Cleared annulment state for remarried spouse [{:08X}] (debt={}, block={})",
-				a_ref, erasedDebt, erasedBlock);
+			logger::info("Cleared annulment state for remarried spouse [{:08X}] (debt={}, block={}, restoredFollower={})",
+				a_ref, erasedDebt, erasedBlock, restoreFollower);
 			SyncGlobal();
 		}
 	}
@@ -213,6 +227,7 @@ namespace MM
 	void Divorce::OnCourierNoteReceived()
 	{
 		RE::FormID targetSpouse = 0;
+		bool hasOpenPayableDebt = false;
 		{
 			std::scoped_lock l(lock_);
 			for (const auto& d : debts_) {
@@ -220,12 +235,21 @@ namespace MM
 					targetSpouse = d.spouse;
 					break;
 				}
+				if (d.state == DivorceDebt::State::kGracePeriod ||
+				    d.state == DivorceDebt::State::kDefaulted ||
+				    d.state == DivorceDebt::State::kRefused) {
+					hasOpenPayableDebt = true;
+				}
 			}
 		}
 		if (!targetSpouse) {
 			// Leftover notice delivered after the debt was already paid or fell back to Maramal.
 			ConsumeOneNotice(RE::PlayerCharacter::GetSingleton());
-			Notify("The annulment notice is outdated and was discarded.");
+			if (hasOpenPayableDebt) {
+				Notify("The annulment notice arrived late — you can settle your open annulment with Maramal or in the F8 menu.");
+			} else {
+				Notify("The annulment notice is outdated and was discarded.");
+			}
 			return;
 		}
 		if (!Config().divorcePenalties) return;
@@ -590,14 +614,28 @@ namespace MM
 		const float now = GameDaysPassed();
 
 		if (!Config().divorcePenalties) {
-			if (pausedAtDay_ < 0.0f && !debts_.empty()) {
+			if (debts_.empty()) {
+				pausedAtDay_ = -1.0f;
+			} else if (pausedAtDay_ < 0.0f) {
 				pausedAtDay_ = now;
+			} else {
+				const float delta = now - pausedAtDay_;
+				if (delta > 0.0f) {
+					for (auto& d : debts_) {
+						if (d.triggerDay > 0.0f) d.triggerDay += delta;
+						if (d.deadlineDay > 0.0f) d.deadlineDay += delta;
+						if (d.nextThugDay > 0.0f) d.nextThugDay += delta;
+					}
+					pausedAtDay_ = now;
+				} else if (delta < 0.0f) {
+					pausedAtDay_ = now;
+				}
 			}
 			SyncGlobal();
 			return;
 		}
 
-		// Shift open deadlines forward by the time Divorce penalties was switched off.
+		// Shift open deadlines by any remaining fraction since the last paused tick.
 		if (pausedAtDay_ >= 0.0f) {
 			const float delta = std::max(0.0f, now - pausedAtDay_);
 			pausedAtDay_ = -1.0f;
@@ -607,8 +645,8 @@ namespace MM
 					if (d.deadlineDay > 0.0f) d.deadlineDay += delta;
 					if (d.nextThugDay > 0.0f) d.nextThugDay += delta;
 				}
-				logger::info("Divorce penalties resumed after {:.2f} in-game day(s) paused; shifted open deadlines forward", delta);
 			}
+			logger::info("Divorce penalties resumed");
 		}
 
 		auto& f = Forms::Get();
