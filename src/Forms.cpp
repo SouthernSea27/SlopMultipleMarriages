@@ -36,6 +36,9 @@ namespace MM::Forms
 		r.bondOfMatrimony = LookupVanilla<RE::TESBoundObject>(BondOfMatrimony);
 		r.meal = LookupVanilla<RE::TESBoundObject>(FoodMarriageMeal);
 		r.sitCrossLegged = LookupVanilla<RE::TESBoundObject>(SitCrossLeggedMarker);
+		r.previewOfficiantOrb = LookupVanilla<RE::TESBoundObject>(PreviewOfficiantOrb);
+		r.previewCoupleOrb = LookupVanilla<RE::TESBoundObject>(PreviewCoupleOrb);
+		r.previewSeatOrb = LookupVanilla<RE::TESBoundObject>(PreviewSeatOrb);
 		r.loversComfort = LookupVanilla<RE::SpellItem>(MarriageRested);
 		r.gold = LookupVanilla<RE::TESBoundObject>(Gold001);
 		r.cheerIdles.clear();

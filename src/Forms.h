@@ -71,6 +71,9 @@ namespace MM::Forms
 		inline constexpr RE::FormID BondOfMatrimony = 0x000C5809;  // MarriageBondofMatrimony
 		inline constexpr RE::FormID FoodMarriageMeal = 0x000CD614;
 		inline constexpr RE::FormID SitCrossLeggedMarker = 0x000C4EFD;  // SitCrossLeggedMarker (FURN)
+		inline constexpr RE::FormID PreviewOfficiantOrb = 0x00072759;   // LightSpellLightStatic (LIGH, glowing Magelight orb)
+		inline constexpr RE::FormID PreviewCoupleOrb = 0x0002EB11;      // FXGlowFillRoundBrt (STAT)
+		inline constexpr RE::FormID PreviewSeatOrb = 0x0002EB0E;        // FXGlowFillRoundMid (STAT)
 		inline constexpr RE::FormID IdleApplaud2 = 0x000D8730;
 		inline constexpr RE::FormID IdleApplaud3 = 0x000D8731;
 		inline constexpr RE::FormID IdleApplaud4 = 0x000D8732;
@@ -236,6 +239,9 @@ namespace MM::Forms
 		RE::TESBoundObject* bondOfMatrimony{ nullptr };
 		RE::TESBoundObject* meal{ nullptr };
 		RE::TESBoundObject* sitCrossLegged{ nullptr };
+		RE::TESBoundObject* previewOfficiantOrb{ nullptr };
+		RE::TESBoundObject* previewCoupleOrb{ nullptr };
+		RE::TESBoundObject* previewSeatOrb{ nullptr };
 		RE::SpellItem*      loversComfort{ nullptr };
 		RE::TESBoundObject* gold{ nullptr };
 		RE::TESPackage*     stayHere{ nullptr };      // SMM_SandboxHere (own copy, not shared with SFF)

@@ -767,6 +767,11 @@ namespace MM::UI
 					Task([v]() { Courtship::Get().SetPlannedVenue(v); });
 				}
 				ui::Tip("Add custom venues using the Mark Wedding Venue power at a safe spot facing where the altar should be.");
+				SameLine();
+				if (Button("Preview###preview_venue")) {
+					Task([v]() { Courtship::Get().PreviewVenue(v); });
+				}
+				ui::Tip("Toggle 20-second glowing preview orbs at this venue showing where the officiant, couple, and guest seats will be.");
 				if (v > 0 && v < static_cast<int>(st.venues.size())) {
 					SameLine();
 					if (Button("Remove###rm_venue")) {
@@ -822,9 +827,8 @@ namespace MM::UI
 						TextColored(kYellow, "Today: go to the venue to marry %s.", st.fiance.c_str());
 					}
 				} else if (stage == S::kGathering) {
-					const int left = std::max(0, Config().guestWaitSeconds - static_cast<int>(st.waited));
-					TextColored(kYellow, "Guests arriving: %d of %zu. Step up to the altar when all are here, or after about %d s.",
-						st.guestsArrived, st.guests.size(), left);
+					TextColored(kYellow, "Guests gathered: %d of %zu. Step up to the altar to begin the ceremony.",
+						st.guestsArrived, st.guests.size());
 				} else if (stage == S::kCeremony) {
 					TextColored(kYellow, "The ceremony is under way.");
 				}
@@ -1093,10 +1097,6 @@ namespace MM::UI
 					}
 					Unindent(indentW);
 				}
-
-				ui::Row("Wait for guests (seconds)");
-				if (SliderInt("##guest_wait", &c.guestWaitSeconds, 10, 900, "%d", 0)) SettingsChanged();
-				ui::Tip("On the wedding day, once all guests arrive or after this wait, step up to the altar to begin the ceremony.");
 
 				const char* followerBehaviorItems[] = { "Off (normal AI)", "Sit as guests", "Wait outside / at a distance" };
 				int fb = std::clamp(c.weddingFollowerBehavior, 0, 2);

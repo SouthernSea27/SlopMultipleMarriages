@@ -5,10 +5,18 @@
 // vanilla ceremony scene, and the "Mark Wedding Venue" power.
 namespace MM
 {
+	struct SeatSpot
+	{
+		RE::NiPoint3 pos{};
+		float        heading{ 0.0f };
+	};
+
 	struct Venue
 	{
 		std::string                name;
-		std::array<RE::FormID, 6>  markers{};   // center, officiant, lover, guest side A, guest side B, player spot
+		std::array<RE::FormID, 6>  markers{};       // center, officiant, lover, guest side A, guest side B, player spot
+		std::vector<SeatSpot>      floorSeats;      // pre-arranged floor seats computed when marking the venue
+		std::uint32_t              realSeatCount{ 0 };
 	};
 
 	struct CourtshipStatus
@@ -62,6 +70,7 @@ namespace MM
 		void SetPlannedVenue(int a_index);
 		void SetOfficiant(RE::FormID a_ref);
 		void ForgetVenue(int a_index);                         // 1.. (the temple can't be removed)
+		void PreviewVenue(int a_index);                        // toggle 20s glowing preview orbs at the venue
 
 		// any thread
 		[[nodiscard]] RE::Actor*      Fiance() const;
@@ -82,6 +91,10 @@ namespace MM
 		void SyncGlobals();
 		void RefreshStatus();
 		void MarkVenue();
+		void PlanVenueSeating(const std::array<RE::TESObjectREFR*, 6>& a_m, std::uint32_t& a_outRealSeats, std::vector<SeatSpot>& a_outFloorSeats) const;
+		void ShowVenuePreview(int a_index, bool a_allowToggleOff);
+		void ClearPreviewOrbs();
+		void TeleportPartyToVenue(const std::array<RE::TESObjectREFR*, 6>& a_m);
 		void ApplySeatLimit();
 		void ApplyGuestPackages();
 		void ReleaseGuestPackages();
@@ -128,6 +141,7 @@ namespace MM
 		float                   ceremonyTime_{ 0.0f };
 		float                   receptionTime_{ 0.0f };
 		bool                    teleported_{ false };
+		bool                    partyTeleported_{ false };
 		bool                    readyNotified_{ false };
 		bool                    closingSpeechDone_{ false };
 		bool                    receptionCelebrated_{ false };
@@ -135,6 +149,10 @@ namespace MM
 		std::size_t             groundMarkersTargetSitters_{ 0 };
 		bool                    venueAccessLogged_{ false };
 		std::size_t             venueRealSeats_{ 0 };
+		std::vector<RE::FormID> previewOrbs_;
+		float                   previewTimer_{ 0.0f };
+		int                     previewVenue_{ -1 };
+		RE::FormID              previewCell_{ 0 };
 		RE::NiPoint3            officiantLastPos_{};
 		int                     officiantStuckTicks_{ 0 };
 		std::unordered_map<RE::FormID, RE::NiPoint3> guestLastPos_;

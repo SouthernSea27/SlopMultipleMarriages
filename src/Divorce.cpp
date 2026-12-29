@@ -12,8 +12,8 @@ namespace MM
 
 	namespace
 	{
-		constexpr float kCourierDelayDays = 1.0f;       // ~24 in-game hours after divorce
-		constexpr float kCourierFallbackDays = 1.0f;    // direct delivery fallback if courier hasn't delivered after ~1 day
+		constexpr float kCourierDelayDays = 1.0f;            // ~24 in-game hours after divorce
+		constexpr float kCourierFallbackDays = 2.0f / 24.0f; // direct delivery fallback if courier hasn't delivered after ~2 in-game hours
 		constexpr float kMaramalGraceDays = 3.0f;       // 3 in-game days to pay Maramal
 		constexpr std::int32_t kMinDebtGold = 100;      // floor if player had < 200 gold at divorce
 
@@ -90,6 +90,12 @@ namespace MM
 				return false;
 			}
 			if (Running(f.wiCourierQuest)) {
+				static bool warnedRunning = false;
+				if (!warnedRunning) {
+					warnedRunning = true;
+					logger::info("WICourier quest is already running (stage={}): deferring annulment notice queue",
+						f.wiCourierQuest->GetCurrentStageID());
+				}
 				// Wait until any in-progress courier delivery finishes (same as WICourierScript.WaitWhileRunning).
 				return false;
 			}
@@ -99,8 +105,9 @@ namespace MM
 				if (obj && entry.first > 0) totalItems += entry.first;
 			}
 			f.wiCourierItemCount->value = static_cast<float>(std::max<std::int32_t>(totalItems, 1));
-			logger::info("Queued annulment notice in WICourierContainer (totalItems={}, WICourierItemCount={:.0f})",
-				totalItems, f.wiCourierItemCount->value);
+			logger::info("Queued annulment notice in WICourierContainer (totalItems={}, notesInChest={}, WICourierItemCount={:.0f}, questRunning={}, questStage={})",
+				totalItems, ItemCount(f.wiCourierContainer, f.annulmentNote), f.wiCourierItemCount->value,
+				Running(f.wiCourierQuest), f.wiCourierQuest->GetCurrentStageID());
 			return true;
 		}
 
@@ -108,6 +115,14 @@ namespace MM
 		{
 			auto& f = Forms::Get();
 			if (!a_player || !f.annulmentNote) return;
+			const bool qRunning = f.wiCourierQuest && Running(f.wiCourierQuest);
+			const int qStage = f.wiCourierQuest ? f.wiCourierQuest->GetCurrentStageID() : -1;
+			const int chestNotes = f.wiCourierContainer ? ItemCount(f.wiCourierContainer, f.annulmentNote) : -1;
+			const float itemCountVal = f.wiCourierItemCount ? f.wiCourierItemCount->value : -1.0f;
+			const char* cellName = (a_player->GetParentCell() && a_player->GetParentCell()->GetFormEditorID())
+				? a_player->GetParentCell()->GetFormEditorID() : "?";
+			const char* locName = (a_player->GetCurrentLocation() && a_player->GetCurrentLocation()->GetName())
+				? a_player->GetCurrentLocation()->GetName() : "none";
 			if (f.wiCourierContainer && ItemCount(f.wiCourierContainer, f.annulmentNote) > 0) {
 				f.wiCourierContainer->RemoveItem(f.annulmentNote, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
 				if (f.wiCourierItemCount) {
@@ -122,8 +137,8 @@ namespace MM
 			a_d.deadlineDay = 0.0f;
 			a_player->AddObjectToContainer(f.annulmentNote, nullptr, 1, nullptr);
 			Native::PlayPickupSound(f.annulmentNote);
-			logger::info("Courier direct-delivery fallback ({}) for {} ({} gold): added notice straight to player inventory",
-				a_reason, a_d.name, a_d.amount);
+			logger::info("Courier direct-delivery fallback ({}) for {} ({} gold): WICourier running={} stage={} chestNotes={} itemCount={:.0f} cell={} loc={}",
+				a_reason, a_d.name, a_d.amount, qRunning, qStage, chestNotes, itemCountVal, cellName, locName);
 			Notify(fmt::format("A Temple of Mara annulment notice for {} ({} gold) has reached you.", a_d.name, a_d.amount));
 		}
 	}
@@ -838,7 +853,7 @@ namespace MM
 					} else if (now >= d.triggerDay + kCourierFallbackDays &&
 					           player && f.annulmentNote && !PlayerBusy() && !player->IsInCombat() &&
 					           !Courtship::Get().IsWeddingActive()) {
-						DeliverNoticeDirect(player, d, "courier queue unavailable after 1 day");
+						DeliverNoticeDirect(player, d, "courier queue unavailable after 2 hours");
 					}
 				}
 				break;
