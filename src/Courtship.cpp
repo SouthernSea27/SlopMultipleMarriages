@@ -884,7 +884,7 @@ namespace MM
 		}
 	}
 
-	void Courtship::PlaceGroundSitMarkers(const std::array<RE::TESObjectREFR*, 6>& a_m, std::size_t a_count)
+	void Courtship::PlaceGroundSitMarkers(const std::array<RE::TESObjectREFR*, 6>& a_m, std::size_t a_count, const std::vector<RE::NiPoint3>* a_avoid)
 	{
 		if (a_count == 0) return;
 		auto* marker = Forms::Get().sitCrossLegged;
@@ -935,6 +935,11 @@ namespace MM
 			}
 			for (auto& pp : placed) {
 				if (dist2D(pos, pp) < 85.0f) return false;
+			}
+			if (a_avoid) {
+				for (const auto& ap : *a_avoid) {
+					if (dist2D(pos, ap) < 66.0f) return false;
+				}
 			}
 			auto ref = a_m[0]->PlaceObjectAtMe(marker, true);
 			if (!ref) return false;
@@ -1877,11 +1882,11 @@ namespace MM
 								return *gmPos;
 							}
 
-							// 3. No free floor seat yet: place an extra ground-sit marker for this guest.
-							for (int attempt = 0; attempt < 2; ++attempt) {
-								const std::size_t before = groundMarkers_.size();
-								PlaceGroundSitMarkers(m, before + 1);
-								if (groundMarkers_.size() <= before) break;
+							// 3. No free floor seat yet: place an extra ground-sit marker for this guest,
+							// avoiding spots already occupied by actors.
+							const std::size_t before = groundMarkers_.size();
+							PlaceGroundSitMarkers(m, before + 1, &usedSpots);
+							if (groundMarkers_.size() > before) {
 								if (auto gmPos = findUnusedGroundMarker(origin)) {
 									usedSpots.push_back(*gmPos);
 									return *gmPos;
@@ -1891,6 +1896,7 @@ namespace MM
 							return std::nullopt;
 						};
 
+						bool roomFull = false;
 						for (std::size_t gi = 0; gi < guests_.size(); ++gi) {
 							auto* g = Ref(guests_[gi]);
 							if (!g || g->IsDead() || g->IsDisabled() || g->IsInCombat()) continue;
@@ -1906,8 +1912,9 @@ namespace MM
 							const bool isSideA = IsGuestSideA(gi);
 							auto* side = isSideA ? m[3] : m[4];
 							bool gotChair = false;
-							const auto spot = pickSpreadSpot(side, gotChair);
+							const auto spot = roomFull ? std::nullopt : pickSpreadSpot(side, gotChair);
 							if (!spot) {
+								roomFull = true;
 								logger::info("Room full: leaving late guest {} outside instead of stacking", RefLabel(g));
 								continue;
 							}

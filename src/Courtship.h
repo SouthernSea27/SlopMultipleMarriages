@@ -88,7 +88,7 @@ namespace MM
 		void ApplyFollowerBehavior(const std::array<RE::TESObjectREFR*, 6>& a_m, bool a_reset = true);
 		void ReleaseFollowerBehavior();
 		void ReleaseGuests();
-		void PlaceGroundSitMarkers(const std::array<RE::TESObjectREFR*, 6>& a_m, std::size_t a_count);
+		void PlaceGroundSitMarkers(const std::array<RE::TESObjectREFR*, 6>& a_m, std::size_t a_count, const std::vector<RE::NiPoint3>* a_avoid = nullptr);
 		void CleanupGroundMarkers(bool a_defer = false, std::vector<RE::FormID> a_reevalAfter = {});
 		void DeleteGroundMarkersNow(const std::vector<RE::FormID>& a_ids);
 		void RetryPendingGroundCleanup();
