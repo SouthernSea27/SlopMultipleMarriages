@@ -94,7 +94,8 @@ namespace MM
 		void PlanVenueSeating(const std::array<RE::TESObjectREFR*, 6>& a_m, std::uint32_t& a_outRealSeats, std::vector<SeatSpot>& a_outFloorSeats) const;
 		void ShowVenuePreview(int a_index, bool a_allowToggleOff);
 		void ClearPreviewOrbs();
-		void TeleportPartyToVenue(const std::array<RE::TESObjectREFR*, 6>& a_m);
+		void RetryPendingOrbCleanup();
+		void PlaceDeferredParty(const std::array<RE::TESObjectREFR*, 6>& a_m);
 		void ApplySeatLimit();
 		void ApplyGuestPackages();
 		void ReleaseGuestPackages();
@@ -136,23 +137,26 @@ namespace MM
 
 		// runtime
 		float                   waited_{ 0.0f };
-		float                   arrivedAt_{ -1.0f };
+		float                   altarWait_{ 0.0f };
 		int                     arrived_{ 0 };
 		float                   ceremonyTime_{ 0.0f };
 		float                   receptionTime_{ 0.0f };
-		bool                    teleported_{ false };
-		bool                    partyTeleported_{ false };
 		bool                    readyNotified_{ false };
+		bool                    settleNotified_{ false };
 		bool                    closingSpeechDone_{ false };
 		bool                    receptionCelebrated_{ false };
 		bool                    groundMarkersPlaced_{ false };
 		std::size_t             groundMarkersTargetSitters_{ 0 };
-		bool                    venueAccessLogged_{ false };
 		std::size_t             venueRealSeats_{ 0 };
+		std::unordered_set<RE::FormID> deferredPlace_;         // officiant/fiance/guests skipped due to combat or dialogue
 		std::vector<RE::FormID> previewOrbs_;
+		std::vector<RE::FormID> pendingCleanupOrbs_;           // preview orbs that couldn't be looked up yet (retried on load/tick)
 		float                   previewTimer_{ 0.0f };
 		int                     previewVenue_{ -1 };
 		RE::FormID              previewCell_{ 0 };
+		bool                    previewIsInterior_{ false };
+		RE::FormID              previewWorld_{ 0 };
+		RE::NiPoint3            previewCenter_{};
 		RE::NiPoint3            officiantLastPos_{};
 		int                     officiantStuckTicks_{ 0 };
 		std::unordered_map<RE::FormID, RE::NiPoint3> guestLastPos_;

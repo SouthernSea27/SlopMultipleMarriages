@@ -13,7 +13,7 @@ namespace
 	constexpr std::uint32_t kSpousesRecord = 'SPOU';
 	constexpr std::uint32_t kSpousesVersion = 3;
 	constexpr std::uint32_t kCourtshipRecord = 'CRTS';
-	constexpr std::uint32_t kCourtshipVersion = 5;
+	constexpr std::uint32_t kCourtshipVersion = 6;
 	constexpr std::uint32_t kDivorceRecord = 'DIVR';
 	constexpr std::uint32_t kDivorceVersion = 2;
 

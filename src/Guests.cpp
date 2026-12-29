@@ -333,7 +333,7 @@ namespace MM::Guests
 		return n;
 	}
 
-	std::optional<std::size_t> CountReachableFreeSeats(RE::TESObjectREFR* a_sideA, RE::TESObjectREFR* a_sideB, float a_radius,
+	std::optional<std::vector<SeatSpot>> FindReachableFreeSeats(RE::TESObjectREFR* a_sideA, RE::TESObjectREFR* a_sideB, float a_radius,
 		const std::vector<RE::FormID>& a_guests, bool a_ignoreOccupied)
 	{
 		auto* cell = a_sideA ? a_sideA->GetParentCell() : nullptr;
@@ -379,7 +379,7 @@ namespace MM::Guests
 			return !(world->PickObject(pick) && pick.rayOutput.HasHit() && pick.rayOutput.hitFraction < 0.95f);
 		};
 
-		std::size_t freeSeats = 0;
+		std::vector<SeatSpot> freeSeats;
 		cell->ForEachReference([&](RE::TESObjectREFR* r) {
 			auto* base = r ? r->GetBaseObject() : nullptr;
 			if (!base || base->GetFormType() != RE::FormType::Furniture || r->IsDisabled()) return RE::BSContainer::ForEachResult::kContinue;
@@ -396,11 +396,21 @@ namespace MM::Guests
 				if (std::min(dA, dB) > a_radius) continue;
 				if (!isTemple && !hasLineOfSight(dA <= dB ? posA : posB, mp)) continue;
 				const bool taken = std::ranges::any_of(seatedOthers, [&](const RE::NiPoint3& sp) { return sp.GetDistance(mp) < 45.0f; });
-				if (!taken) ++freeSeats;
+				if (!taken) {
+					freeSeats.push_back({ r->GetFormID(), mp, r->GetAngleZ() + m.heading });
+				}
 			}
 			return RE::BSContainer::ForEachResult::kContinue;
 		});
-		logger::info("Reachable free seats within {:.0f} of guest sides: {}", a_radius, freeSeats);
 		return freeSeats;
+	}
+
+	std::optional<std::size_t> CountReachableFreeSeats(RE::TESObjectREFR* a_sideA, RE::TESObjectREFR* a_sideB, float a_radius,
+		const std::vector<RE::FormID>& a_guests, bool a_ignoreOccupied)
+	{
+		auto seats = FindReachableFreeSeats(a_sideA, a_sideB, a_radius, a_guests, a_ignoreOccupied);
+		if (!seats) return std::nullopt;
+		logger::info("Reachable free seats within {:.0f} of guest sides: {}", a_radius, seats->size());
+		return seats->size();
 	}
 }

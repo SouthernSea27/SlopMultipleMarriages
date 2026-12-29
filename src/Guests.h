@@ -24,7 +24,10 @@ namespace MM::Guests
 	std::vector<SeatSpot> FindSeatsNear(RE::TESObjectREFR* a_center, float a_radius);
 	// Sitting spots within a_radius of a_center; nullopt when the venue's cell isn't loaded (seats unknown).
 	std::optional<std::size_t> CountSeatsNear(RE::TESObjectREFR* a_center, float a_radius);
-	// Free sitting spots within a_radius of either side marker (excluding seats occupied by non-guests unless a_ignoreOccupied).
+	// Free sitting spots within a_radius of either side marker (excluding chairs behind walls and seats occupied by non-guests unless a_ignoreOccupied).
+	std::optional<std::vector<SeatSpot>> FindReachableFreeSeats(RE::TESObjectREFR* a_sideA, RE::TESObjectREFR* a_sideB, float a_radius,
+		const std::vector<RE::FormID>& a_guests = {}, bool a_ignoreOccupied = false);
+	// Count of reachable free sitting spots; nullopt when the venue's cell isn't loaded.
 	std::optional<std::size_t> CountReachableFreeSeats(RE::TESObjectREFR* a_sideA, RE::TESObjectREFR* a_sideB, float a_radius,
 		const std::vector<RE::FormID>& a_guests, bool a_ignoreOccupied = false);
 }
