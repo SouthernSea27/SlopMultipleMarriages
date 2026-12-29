@@ -457,6 +457,8 @@ namespace MM
 		RetryPendingGroundCleanup();
 		venueRealSeats_ = 0;
 		guestLastPos_.clear();
+		helpSitterLastPos_.clear();
+		ceremonySpouse_ = receptionSpouse_;
 		if (stage_ != Stage::kNone && Fiance() && f.weddingQuest && !Running(f.weddingQuest)) {
 			// engagement from an older version (or the quest was stopped): rebuild it
 			logger::info("Engagement found but the wedding quest isn't running: starting it again");
@@ -1062,6 +1064,18 @@ namespace MM
 			}
 		}
 
+		std::size_t seatedCount = 0;
+		for (auto id : sitters) {
+			auto* g = Ref(id);
+			if (!g || !g->Is3DLoaded() || g->IsDead()) continue;
+			auto* st = g->AsActorState();
+			if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) {
+				++seatedCount;
+				helpSitterLastPos_.erase(id);
+			}
+		}
+		const bool noFreeChair = venueRealSeats_ == 0 || (groundMarkers_.empty() && seatedCount >= venueRealSeats_);
+
 		std::vector<RE::Actor*> unseated;
 		for (auto id : sitters) {
 			if (groundFallbackGuests_.contains(id)) continue;
@@ -1071,6 +1085,11 @@ namespace MM
 			if (std::min(Dist(g, a_m[3]), Dist(g, a_m[4])) >= kGuestArrived) continue;
 			auto* st = g->AsActorState();
 			if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) continue;
+			const auto curPos = g->GetPosition();
+			auto it = helpSitterLastPos_.find(id);
+			const bool stationary = it != helpSitterLastPos_.end() && curPos.GetDistance(it->second) < 15.0f;
+			helpSitterLastPos_[id] = curPos;
+			if (!noFreeChair && !stationary) continue;
 			unseated.push_back(g);
 		}
 		if (unseated.empty()) return;
@@ -1080,6 +1099,7 @@ namespace MM
 		PlaceGroundSitMarkers(a_m, targetCount);
 		for (auto* g : unseated) {
 			groundFallbackGuests_.insert(g->GetFormID());
+			helpSitterLastPos_.erase(g->GetFormID());
 			if (groundMarkers_.size() > before) {
 				g->EvaluatePackage(true, false);
 				Native::EvaluateSoon(g->GetFormID());
@@ -1122,7 +1142,9 @@ namespace MM
 		officiantStuckTicks_ = 0;
 		guestLastPos_.clear();
 		guestStuckTicks_.clear();
+		helpSitterLastPos_.clear();
 		groundFallbackGuests_.clear();
+		ceremonySpouse_ = 0;
 		groundMarkersTargetSitters_ = 0;
 		groundMarkersPlaced_ = false;
 		std::array<RE::TESObjectREFR*, 6> m{};
@@ -1303,6 +1325,8 @@ namespace MM
 		// Keep ground markers until the next gathering (sit packages remain valid at stage 10).
 		guestLastPos_.clear();
 		guestStuckTicks_.clear();
+		helpSitterLastPos_.clear();
+		ceremonySpouse_ = 0;
 		stage_ = Stage::kArranged;
 		waited_ = 0.0f;
 		arrivedAt_ = -1.0f;
@@ -1391,7 +1415,7 @@ namespace MM
 			auto a = h.get();
 			if (!a || a->IsPlayerRef() || a->IsDead() || a->IsDisabled() || a->IsInCombat()) continue;
 			const auto id = a->GetFormID();
-			if (id == fiance_ || id == offID) continue;
+			if (id == fiance_ || id == receptionSpouse_ || id == ceremonySpouse_ || id == offID) continue;
 			if (!a_reset && std::ranges::find(followerSteered_, id) != followerSteered_.end()) continue;
 			if (!a_reset && mode == 2 && Dist(a.get(), a_m[0]) >= kStartDistance) continue;
 			const bool isFollower = (currentFollower && FactionRank(a.get(), currentFollower) >= 0) ||
@@ -1639,6 +1663,7 @@ namespace MM
 				logger::info("Gave Bonds of Matrimony to player and {}", lover->GetDisplayFullName());
 			}
 			receptionSpouse_ = lover->GetFormID();
+			ceremonySpouse_ = receptionSpouse_;
 			fiance_ = 0;
 			permission_ = false;
 			stage_ = Stage::kReception;
@@ -1661,6 +1686,8 @@ namespace MM
 		ReleaseGuests();
 		guestLastPos_.clear();
 		guestStuckTicks_.clear();
+		helpSitterLastPos_.clear();
+		ceremonySpouse_ = 0;
 		fiance_ = 0;
 		stage_ = Stage::kNone;
 		permission_ = false;
@@ -1683,6 +1710,7 @@ namespace MM
 		std::scoped_lock l(lock_);
 		if (stage_ != Stage::kReception || receptionSpouse_ != a_spouse) return;
 		ClearAlias(Forms::Alias::Lover);
+		ceremonySpouse_ = a_spouse;
 		receptionSpouse_ = 0;
 		Native::EvaluateSoon(a_spouse);
 		RefreshStatus();
@@ -1708,8 +1736,10 @@ namespace MM
 			CleanupGroundMarkers(true, guestIds);
 			guestLastPos_.clear();
 			guestStuckTicks_.clear();
+			helpSitterLastPos_.clear();
 			sp = receptionSpouse_;
 			receptionSpouse_ = 0;
+			ceremonySpouse_ = 0;
 			officiant_ = 0;
 			stage_ = Stage::kNone;
 			receptionTime_ = 0.0f;
@@ -1743,6 +1773,8 @@ namespace MM
 		StopWeddingQuest();
 		CleanupGroundMarkers(true);
 		guestLastPos_.clear();
+		helpSitterLastPos_.clear();
+		ceremonySpouse_ = 0;
 		fiance_ = 0;
 		stage_ = Stage::kNone;
 		SyncGlobals();
@@ -2487,7 +2519,9 @@ namespace MM
 		pendingCleanupMarkers_.clear();
 		guestLastPos_.clear();
 		guestStuckTicks_.clear();
+		helpSitterLastPos_.clear();
 		groundFallbackGuests_.clear();
+		ceremonySpouse_ = 0;
 		groundMarkersTargetSitters_ = 0;
 		waited_ = 0.0f;
 		arrivedAt_ = -1.0f;

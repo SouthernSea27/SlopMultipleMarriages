@@ -139,7 +139,9 @@ namespace MM
 		int                     officiantStuckTicks_{ 0 };
 		std::unordered_map<RE::FormID, RE::NiPoint3> guestLastPos_;
 		std::unordered_map<RE::FormID, int>          guestStuckTicks_;
+		std::unordered_map<RE::FormID, RE::NiPoint3> helpSitterLastPos_;
 		std::unordered_set<RE::FormID>               groundFallbackGuests_;
+		RE::FormID                                   ceremonySpouse_{ 0 };
 		CourtshipStatus         cachedStatus_{};
 	};
 }
