@@ -32,7 +32,10 @@ namespace MM::Native
 		auto* audio = RE::BSAudioManager::GetSingleton();
 		if (!a_desc || !audio) return false;
 		RE::BSSoundHandle h;
-		if (!audio->BuildSoundDataFromDescriptor(h, a_desc, 0x1A)) return false;
+		if (!audio->BuildSoundDataFromDescriptor(h, a_desc, 0x1A)) {
+			logger::warn("Sound: BuildSoundDataFromDescriptor failed for {:08X}", a_desc->GetFormID());
+			return false;
+		}
 		// ITM* descriptors use a 3D mono output model (SOMMono00500_verb, 500-unit radius),
 		// so attach to the player's position/3D node instead of leaving the sound at world origin (0,0,0).
 		if (auto* player = RE::PlayerCharacter::GetSingleton()) {
@@ -42,7 +45,11 @@ namespace MM::Native
 			h.SetPosition(player->GetPosition());
 		}
 		h.SetVolume(1.0f);
-		return h.Play();
+		const bool ok = h.Play();
+		if (!ok) {
+			logger::warn("Sound: Play() returned false for {:08X}", a_desc->GetFormID());
+		}
+		return ok;
 	}
 
 	inline void PlayFormSound(RE::FormID a_descriptor)

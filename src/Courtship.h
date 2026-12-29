@@ -93,6 +93,8 @@ namespace MM
 		void DeleteGroundMarkersNow(const std::vector<RE::FormID>& a_ids);
 		void RetryPendingGroundCleanup();
 		void SpreadJammedGuests(const std::array<RE::TESObjectREFR*, 6>& a_m);
+		void HelpUnseatedSitters(const std::array<RE::TESObjectREFR*, 6>& a_m);
+		void LogUnseatedSitters(const std::array<RE::TESObjectREFR*, 6>& a_m, const char* a_phase) const;
 		[[nodiscard]] bool IsGuestSideA(std::size_t a_index) const;
 		[[nodiscard]] std::vector<RE::FormID> ActiveSitters() const;
 		bool ResolveVenue(int a_index, std::array<RE::TESObjectREFR*, 6>& a_out) const;
@@ -121,6 +123,7 @@ namespace MM
 
 		// runtime
 		float                   waited_{ 0.0f };
+		float                   arrivedAt_{ -1.0f };
 		int                     arrived_{ 0 };
 		float                   ceremonyTime_{ 0.0f };
 		float                   receptionTime_{ 0.0f };

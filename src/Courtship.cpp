@@ -1049,12 +1049,71 @@ namespace MM
 		}
 	}
 
+	void Courtship::HelpUnseatedSitters(const std::array<RE::TESObjectREFR*, 6>& a_m)
+	{
+		const auto sitters = ActiveSitters();
+		const std::size_t totalSitters = sitters.size();
+		if (totalSitters == 0 || groundMarkers_.size() >= totalSitters) return;
+
+		RE::Actor* dialogueSpeaker = nullptr;
+		if (auto* ui = RE::UI::GetSingleton(); ui && ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME)) {
+			if (auto* mtm = RE::MenuTopicManager::GetSingleton()) {
+				if (auto sp = mtm->speaker.get()) dialogueSpeaker = sp->As<RE::Actor>();
+			}
+		}
+
+		std::vector<RE::Actor*> unseated;
+		for (auto id : sitters) {
+			if (groundFallbackGuests_.contains(id)) continue;
+			auto* g = Ref(id);
+			if (!g || !g->Is3DLoaded() || g->IsDead() || g->IsInCombat()) continue;
+			if (g == dialogueSpeaker) continue;
+			if (std::min(Dist(g, a_m[3]), Dist(g, a_m[4])) >= kGuestArrived) continue;
+			auto* st = g->AsActorState();
+			if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) continue;
+			unseated.push_back(g);
+		}
+		if (unseated.empty()) return;
+
+		const std::size_t before = groundMarkers_.size();
+		const auto targetCount = std::min(totalSitters, before + unseated.size());
+		PlaceGroundSitMarkers(a_m, targetCount);
+		for (auto* g : unseated) {
+			groundFallbackGuests_.insert(g->GetFormID());
+			if (groundMarkers_.size() > before) {
+				g->EvaluatePackage(true, false);
+				Native::EvaluateSoon(g->GetFormID());
+			}
+		}
+	}
+
+	void Courtship::LogUnseatedSitters(const std::array<RE::TESObjectREFR*, 6>& a_m, const char* a_phase) const
+	{
+		const auto sitters = ActiveSitters();
+		for (auto id : sitters) {
+			auto* g = Ref(id);
+			if (!g || g->IsDead() || g->IsDisabled()) continue;
+			auto* st = g->AsActorState();
+			if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) continue;
+			const float dist = std::min(Dist(g, a_m[3]), Dist(g, a_m[4]));
+			auto* pkg = g->GetCurrentPackage();
+			const RE::FormID pkgID = pkg ? pkg->GetFormID() : 0;
+			const auto* pkgFile = pkg ? pkg->GetFile(0) : nullptr;
+			const std::string_view pkgPlugin = pkgFile ? pkgFile->GetFilename() : "none"sv;
+			const bool isFollower = std::ranges::find(followerSteered_, id) != followerSteered_.end();
+			logger::info("Wedding [{}] unseated {}: {} dist={:.0f} pkg={:08X} ({}) seats={} floor={}",
+				a_phase, isFollower ? "follower" : "guest", RefLabel(g), dist, pkgID, pkgPlugin,
+				venueRealSeats_, groundMarkers_.size());
+		}
+	}
+
 	// ------------------------------------------------------------------ wedding day
 
 	void Courtship::BeginGathering()
 	{
 		stage_ = Stage::kGathering;
 		waited_ = 0.0f;
+		arrivedAt_ = -1.0f;
 		arrived_ = 0;
 		teleported_ = false;
 		readyNotified_ = false;
@@ -1216,7 +1275,19 @@ namespace MM
 		}
 		QuestStage(Forms::Stage::Vows);   // the vows line needs stage 30 (set by a script fragment in vanilla)
 		Later(500ms, []() { Scene("Start"); });
-		logger::info("Ceremony starting: {} of {} guest(s) arrived after {:.0f} s", arrived_, guests_.size(), waited_);
+		std::size_t sittingCount = 0, standingCount = 0, missingCount = 0;
+		for (auto id : ActiveSitters()) {
+			auto* g = Ref(id);
+			if (!g || g->IsDead() || !m[3] || !m[4] || std::min(Dist(g, m[3]), Dist(g, m[4])) >= kGuestArrived) {
+				++missingCount;
+			} else {
+				auto* st = g->AsActorState();
+				if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) ++sittingCount;
+				else ++standingCount;
+			}
+		}
+		logger::info("Ceremony starting: {} of {} guest(s) arrived after {:.0f} s (sitters: sitting={}, standing={}, missing={}; realSeats={}, floorMarkers={})",
+			arrived_, guests_.size(), waited_, sittingCount, standingCount, missingCount, venueRealSeats_, groundMarkers_.size());
 		Notify("The ceremony is about to begin. Join your betrothed at the altar.");
 	}
 
@@ -1234,6 +1305,7 @@ namespace MM
 		guestStuckTicks_.clear();
 		stage_ = Stage::kArranged;
 		waited_ = 0.0f;
+		arrivedAt_ = -1.0f;
 		teleported_ = false;
 		readyNotified_ = false;
 		venueAccessLogged_ = false;
@@ -1737,6 +1809,9 @@ namespace MM
 				if (static_cast<int>(waited_) % 5 == 0) {
 					SpreadJammedGuests(m);
 				}
+				if (static_cast<int>(waited_) % 10 == 0) {
+					LogUnseatedSitters(m, "gathering");
+				}
 				const auto sitters = ActiveSitters();
 				const std::size_t totalSitters = sitters.size();
 				if (waited_ >= 5.0f && totalSitters > groundMarkersTargetSitters_ && totalSitters > venueRealSeats_ + groundMarkers_.size()) {
@@ -2008,6 +2083,26 @@ namespace MM
 						logger::info("Moved {} unarrived guest(s) to the venue after the wait", movedGuests);
 					}
 				}
+				// Wait until arrived guests & followers have actually sat down (capped at 20 s after arrival).
+				if (arrivedAt_ < 0.0f) arrivedAt_ = waited_;
+				std::size_t arrivedSitters = 0, seatedSitters = 0;
+				for (auto id : sitters) {
+					auto* g = Ref(id);
+					if (!g || !g->Is3DLoaded() || g->IsDead()) continue;
+					if (std::min(Dist(g, m[3]), Dist(g, m[4])) >= kGuestArrived) continue;
+					++arrivedSitters;
+					auto* st = g->AsActorState();
+					if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) ++seatedSitters;
+				}
+				constexpr float kMaxSitWaitSeconds = 20.0f;
+				const bool sittersSettled = arrivedSitters == 0 ||
+					(seatedSitters * 100 >= arrivedSitters * 85) ||
+					(waited_ - arrivedAt_ >= kMaxSitWaitSeconds);
+				if (!sittersSettled) {
+					if (static_cast<int>(waited_) % 3 == 0) HelpUnseatedSitters(m);
+					break;
+				}
+
 				const float altarDist = std::min(Dist(player, m[5]), Dist(player, m[0]));
 				if (altarDist < kAltarStartDist && !PlayerBusy()) {
 					StartCeremony();
@@ -2023,6 +2118,15 @@ namespace MM
 			if (playerDist > kLeaveDistance) {
 				PutOff("player left during the ceremony");
 				break;
+			}
+			if (static_cast<int>(ceremonyTime_) % 3 == 0) {
+				ApplyFollowerBehavior(m, false);
+			}
+			if (static_cast<int>(ceremonyTime_) % 4 == 0) {
+				HelpUnseatedSitters(m);
+			}
+			if (static_cast<int>(ceremonyTime_) % 10 == 0) {
+				LogUnseatedSitters(m, "ceremony");
 			}
 			if (static_cast<int>(ceremonyTime_) % 4 == 0 && !PlayerBusy()) {
 				auto* officiant = Officiant();
@@ -2069,6 +2173,15 @@ namespace MM
 			break;
 		case Stage::kReception:
 			receptionTime_ += 1.0f;
+			if (static_cast<int>(receptionTime_) % 3 == 0) {
+				ApplyFollowerBehavior(m, false);
+			}
+			if (static_cast<int>(receptionTime_) % 4 == 0) {
+				HelpUnseatedSitters(m);
+			}
+			if (static_cast<int>(receptionTime_) % 10 == 0) {
+				LogUnseatedSitters(m, "reception");
+			}
 			if (!receptionCelebrated_ && receptionTime_ >= 3.0f && !PlayerBusy()) {
 				receptionCelebrated_ = true;
 				const auto& idles = Forms::Get().cheerIdles;
@@ -2377,6 +2490,7 @@ namespace MM
 		groundFallbackGuests_.clear();
 		groundMarkersTargetSitters_ = 0;
 		waited_ = 0.0f;
+		arrivedAt_ = -1.0f;
 		arrived_ = 0;
 		ceremonyTime_ = 0.0f;
 		receptionTime_ = 0.0f;

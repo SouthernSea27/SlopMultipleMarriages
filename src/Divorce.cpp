@@ -13,7 +13,7 @@ namespace MM
 	namespace
 	{
 		constexpr float kCourierDelayDays = 1.0f;       // ~24 in-game hours after divorce
-		constexpr float kCourierFallbackDays = 3.0f;    // fallback if courier never delivers the notice
+		constexpr float kCourierFallbackDays = 1.0f;    // direct delivery fallback if courier hasn't delivered after ~1 day
 		constexpr float kMaramalGraceDays = 3.0f;       // 3 in-game days to pay Maramal
 		constexpr std::int32_t kMinDebtGold = 100;      // floor if player had < 200 gold at divorce
 
@@ -821,13 +821,26 @@ namespace MM
 					// Rescue saves (e.g. v2.3.1-v2.3.10) where kCourierSent was set without the notice ever entering WICourierContainer.
 					logger::info("Re-queuing missing annulment notice in WICourierContainer for {}", d.name);
 					QueueCourierNotice();
-				} else if (d.deadlineDay > 0.0f && now >= d.deadlineDay && !PlayerBusy()) {
-					// Fallback if the courier never caught up with the player after ~3 days.
-					d.state = DivorceDebt::State::kGracePeriod;
-					d.deadlineDay = now + kMaramalGraceDays;
-					logger::info("Courier fallback triggered for {} ({} gold): starting 3-day Maramal grace period", d.name, d.amount);
-					Notify(fmt::format("Your annulment notice for {} ({} gold) was not delivered in time. You have 3 days to pay Maramal (bring the full amount, or pay via the F8 menu).",
-						d.name, d.amount));
+				} else if (d.deadlineDay > 0.0f && now >= d.deadlineDay &&
+				           player && f.annulmentNote && !PlayerBusy() && !player->IsInCombat() &&
+				           !Courtship::Get().IsWeddingActive()) {
+					// Direct delivery fallback if the courier hasn't caught up after ~1 day:
+					// remove the undelivered copy from WICourierContainer and place it directly in the player's inventory so the popup opens.
+					if (f.wiCourierContainer && ItemCount(f.wiCourierContainer, f.annulmentNote) > 0) {
+						f.wiCourierContainer->RemoveItem(f.annulmentNote, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+						if (f.wiCourierItemCount) {
+							std::int32_t remaining = 0;
+							for (const auto& [obj, entry] : f.wiCourierContainer->GetInventory()) {
+								if (obj && entry.first > 0) remaining += entry.first;
+							}
+							f.wiCourierItemCount->value = static_cast<float>(remaining);
+						}
+					}
+					d.deadlineDay = 0.0f;
+					player->AddObjectToContainer(f.annulmentNote, nullptr, 1, nullptr);
+					Native::PlayPickupSound(f.annulmentNote);
+					logger::info("Courier direct-delivery fallback triggered for {} ({} gold): added notice straight to player inventory", d.name, d.amount);
+					Notify(fmt::format("A Temple of Mara annulment notice for {} ({} gold) has reached you.", d.name, d.amount));
 				}
 				break;
 			case DivorceDebt::State::kGracePeriod:
