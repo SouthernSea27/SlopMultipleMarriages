@@ -1051,14 +1051,54 @@ namespace MM
 		guestStuckTicks_.clear();
 		groundFallbackGuests_.clear();
 		groundMarkersTargetSitters_ = 0;
-		CleanupGroundMarkers(false);
+		groundMarkersPlaced_ = false;
+		std::array<RE::TESObjectREFR*, 6> m{};
+		const bool haveVenue = ResolveVenue(venue_, m);
+		bool cleanupOldVenueMarkers = false;
+		if (!groundMarkers_.empty()) {
+			bool sameVenue = haveVenue && m[0] != nullptr;
+			if (sameVenue) {
+				std::size_t validAtVenue = 0;
+				for (auto id : groundMarkers_) {
+					auto* r = RE::TESForm::LookupByID<RE::TESObjectREFR>(id);
+					if (!r || r->IsDeleted() || Dist(r, m[0]) >= 1500.0f) {
+						sameVenue = false;
+						break;
+					}
+					++validAtVenue;
+				}
+				if (validAtVenue == 0) sameVenue = false;
+			}
+			if (sameVenue) {
+				groundMarkersPlaced_ = true;
+				logger::info("Reusing {} existing ground-sit marker(s) from previous gathering", groundMarkers_.size());
+			} else {
+				cleanupOldVenueMarkers = true;
+			}
+		}
 		QuestStage(Forms::Stage::Day);
 		ApplySeatLimit();
 		ApplyGuestPackages();
-		std::array<RE::TESObjectREFR*, 6> m{};
 		venueRealSeats_ = 0;
-		if (ResolveVenue(venue_, m)) {
+		if (haveVenue) {
 			ApplyFollowerBehavior(m, true);
+		}
+		if (cleanupOldVenueMarkers) {
+			// Venue changed since the previous gathering: ask any seated guests to stand up,
+			// wait a few seconds, then delete the old markers.
+			auto sittersToReeval = ActiveSitters();
+			for (auto id : sittersToReeval) {
+				if (auto* g = Ref(id); g && g->Is3DLoaded()) {
+					auto* st = g->AsActorState();
+					if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) {
+						g->EvaluatePackage(true, false);
+					}
+				}
+			}
+			logger::info("Venue changed since previous gathering: deferring cleanup of {} old ground-sit marker(s)", groundMarkers_.size());
+			CleanupGroundMarkers(true, std::move(sittersToReeval));
+		}
+		if (haveVenue) {
 			const auto sitters = ActiveSitters();
 			if (auto seats = Guests::CountReachableFreeSeats(m[3], m[4], kGuestSitRadius, sitters)) {
 				venueRealSeats_ = *seats;
@@ -1069,9 +1109,9 @@ namespace MM
 				}
 			}
 			const std::size_t totalSitters = sitters.size();
-			// If the venue has no reachable free chairs at all, place ground-sit markers immediately.
+			// If the venue has no reachable free chairs at all, place (or top up) ground-sit markers immediately.
 			// Otherwise wait a few seconds during gathering so real chairs/benches are claimed first.
-			if (venueRealSeats_ == 0 && totalSitters > 0) {
+			if (venueRealSeats_ == 0 && totalSitters > 0 && groundMarkers_.size() < totalSitters + 2) {
 				PlaceGroundSitMarkers(m, totalSitters + 2);
 				for (auto id : sitters) Native::EvaluateSoon(id);
 			}
@@ -1706,29 +1746,48 @@ namespace MM
 								access.isPublic, ownerStr, access.isPlayerHouse);
 						}
 
-						const RE::NiPoint3 center = m[0]->GetPosition();
 						const RE::NiPoint3 sideA = m[3]->GetPosition();
 						const RE::NiPoint3 sideB = m[4]->GetPosition();
-						const RE::NiPoint3 mid = (sideA + sideB) * 0.5f;
-						RE::NiPoint3 back{ mid.x - center.x, mid.y - center.y, 0.0f };
-						if (const float len = std::hypot(back.x, back.y); len > 10.0f) {
-							back.x /= len;
-							back.y /= len;
-						} else {
-							const float ang = m[0]->GetAngleZ();
-							back = { -std::sin(ang), -std::cos(ang), 0.0f };
+
+						std::vector<RE::NiPoint3> groundMarkerPos;
+						groundMarkerPos.reserve(groundMarkers_.size());
+						for (auto gmID : groundMarkers_) {
+							if (auto* gm = RE::TESForm::LookupByID<RE::TESObjectREFR>(gmID)) {
+								groundMarkerPos.push_back(gm->GetPosition());
+							}
 						}
-						const RE::NiPoint3 right{ back.y, -back.x, 0.0f };
 
 						std::vector<RE::NiPoint3> usedSpots;
-						std::size_t guestsInside = 0;
+						std::size_t guestsNeedingChairs = 0;
 						for (auto id : sitters) {
 							auto* s = Ref(id);
 							if (!s || s->IsDead() || s->IsDisabled()) continue;
 							if (std::min(Dist(s, m[3]), Dist(s, m[4])) < kGuestArrived) {
-								usedSpots.push_back(s->GetPosition());
-								++guestsInside;
+								const RE::NiPoint3 sp = s->GetPosition();
+								usedSpots.push_back(sp);
+								bool onFloorMarker = false;
+								auto* st = s->AsActorState();
+								if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) {
+									for (const auto& gp : groundMarkerPos) {
+										if (std::hypot(sp.x - gp.x, sp.y - gp.y) < 45.0f) {
+											onFloorMarker = true;
+											break;
+										}
+									}
+								}
+								if (!onFloorMarker) ++guestsNeedingChairs;
 							}
+						}
+						if (venueCell->IsAttached()) {
+							venueCell->ForEachReference([&](RE::TESObjectREFR* r) {
+								auto* a = r ? r->As<RE::Actor>() : nullptr;
+								if (!a || a->IsDead() || a->IsDisabled()) return RE::BSContainer::ForEachResult::kContinue;
+								auto* st = a->AsActorState();
+								if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) {
+									usedSpots.push_back(a->GetPosition());
+								}
+								return RE::BSContainer::ForEachResult::kContinue;
+							});
 						}
 						if (player && player->GetParentCell() == venueCell) usedSpots.push_back(player->GetPosition());
 						if (lover && lover->GetParentCell() == venueCell) usedSpots.push_back(lover->GetPosition());
@@ -1737,17 +1796,12 @@ namespace MM
 						const auto seatSpots = Guests::FindSeatsNear(m[0], kSeatRadius);
 						std::vector<bool> claimedSeats(seatSpots.size(), false);
 
-						const RE::NiPoint3 keepClear[4] = { center, m[1]->GetPosition(), m[2]->GetPosition(), m[5]->GetPosition() };
 						auto dist2D = [](const RE::NiPoint3& p, const RE::NiPoint3& q) {
 							return std::hypot(p.x - q.x, p.y - q.y);
 						};
-						auto pickSpreadSpot = [&](RE::TESObjectREFR* a_side, bool a_isSideA) -> std::optional<RE::NiPoint3> {
-							const RE::NiPoint3 origin = a_side->GetPosition();
-							if (!venueCell->IsAttached()) return std::nullopt;
-
-							// Prefer unused ground markers closest to this side marker.
-							const RE::NiPoint3* bestMarker = nullptr;
-							RE::NiPoint3 bestMarkerPos{};
+						auto findUnusedGroundMarker = [&](const RE::NiPoint3& a_origin) -> std::optional<RE::NiPoint3> {
+							bool found = false;
+							RE::NiPoint3 bestPos{};
 							float bestDist = 1e9f;
 							for (auto gmID : groundMarkers_) {
 								auto* gm = RE::TESForm::LookupByID<RE::TESObjectREFR>(gmID);
@@ -1758,51 +1812,23 @@ namespace MM
 									if (dist2D(gp, up) < 65.0f) { taken = true; break; }
 								}
 								if (taken) continue;
-								const float d = dist2D(gp, origin);
+								const float d = dist2D(gp, a_origin);
 								if (d < bestDist) {
 									bestDist = d;
-									bestMarkerPos = gp;
-									bestMarker = &bestMarkerPos;
+									bestPos = gp;
+									found = true;
 								}
 							}
-							if (bestMarker) {
-								usedSpots.push_back(*bestMarker);
-								return *bestMarker;
-							}
+							if (found) return bestPos;
+							return std::nullopt;
+						};
+						auto pickSpreadSpot = [&](RE::TESObjectREFR* a_side, bool& a_gotChair) -> std::optional<RE::NiPoint3> {
+							a_gotChair = false;
+							const RE::NiPoint3 origin = a_side->GetPosition();
+							if (!venueCell->IsAttached()) return std::nullopt;
 
-							constexpr float kStep = 95.0f;
-							constexpr float kRowOffsets[] = { 0.0f, 1.0f, -1.0f, 2.0f, -2.0f, 3.0f, -3.0f };
-							constexpr float kColOffsets[] = { 0.0f, 1.0f, -1.0f, 2.0f, -2.0f, 3.0f, -3.0f };
-							const float sign = a_isSideA ? 1.0f : -1.0f;
-							for (float rOff : kRowOffsets) {
-								for (float cOff : kColOffsets) {
-									const float stagger = (static_cast<int>(rOff) & 1) ? 0.5f * kStep : 0.0f;
-									const RE::NiPoint3 desired = origin + back * (rOff * kStep) + right * (sign * (cOff * kStep + stagger));
-									const RE::NiPoint3 snapped = SnapToGround(venueCell, origin, desired);
-									if (std::abs(snapped.z - origin.z) > kMaxGroundHeightDelta) continue;
-									if (dist2D(snapped, origin) > 620.0f) continue;
-									bool blocked = false;
-									for (const auto& kc : keepClear) {
-										if (dist2D(snapped, kc) < 130.0f) { blocked = true; break; }
-									}
-									if (blocked) continue;
-									for (const auto& sp : seatSpots) {
-										if (dist2D(snapped, sp.pos) < 70.0f) { blocked = true; break; }
-									}
-									if (blocked) continue;
-									for (const auto& up : usedSpots) {
-										if (dist2D(snapped, up) < 75.0f) { blocked = true; break; }
-									}
-									if (!blocked) {
-										usedSpots.push_back(snapped);
-										return snapped;
-									}
-								}
-							}
-
-							// Floor is tight, but if there are still more free chairs than guests inside,
-							// place the guest right next to a free reachable chair so their sit package seats them.
-							if (guestsInside < venueRealSeats_) {
+							// 1. Try free reachable chairs first so late guests fill chairs before sitting on the floor.
+							if (guestsNeedingChairs < venueRealSeats_) {
 								std::size_t bestIdx = seatSpots.size();
 								float bestChairDist = 1e9f;
 								for (std::size_t si = 0; si < seatSpots.size(); ++si) {
@@ -1840,9 +1866,28 @@ namespace MM
 										}
 									}
 									usedSpots.push_back(chosen);
+									a_gotChair = true;
 									return chosen;
 								}
 							}
+
+							// 2. No free chair: use an existing unused floor seat.
+							if (auto gmPos = findUnusedGroundMarker(origin)) {
+								usedSpots.push_back(*gmPos);
+								return *gmPos;
+							}
+
+							// 3. No free floor seat yet: place an extra ground-sit marker for this guest.
+							for (int attempt = 0; attempt < 2; ++attempt) {
+								const std::size_t before = groundMarkers_.size();
+								PlaceGroundSitMarkers(m, before + 1);
+								if (groundMarkers_.size() <= before) break;
+								if (auto gmPos = findUnusedGroundMarker(origin)) {
+									usedSpots.push_back(*gmPos);
+									return *gmPos;
+								}
+							}
+
 							return std::nullopt;
 						};
 
@@ -1860,7 +1905,8 @@ namespace MM
 
 							const bool isSideA = IsGuestSideA(gi);
 							auto* side = isSideA ? m[3] : m[4];
-							const auto spot = pickSpreadSpot(side, isSideA);
+							bool gotChair = false;
+							const auto spot = pickSpreadSpot(side, gotChair);
 							if (!spot) {
 								logger::info("Room full: leaving late guest {} outside instead of stacking", RefLabel(g));
 								continue;
@@ -1868,17 +1914,15 @@ namespace MM
 							g->MoveTo(side);
 							if (venueCell->IsAttached()) g->SetPosition(*spot, true);
 							g->EvaluatePackage(true, false);
-							logger::info("Moved late guest {} to venue (rule={}, side={})", RefLabel(g), rule, isSideA ? "A" : "B");
-							++guestsInside;
+							Native::EvaluateSoon(g->GetFormID());
+							logger::info("Moved late guest {} to venue (rule={}, side={}, seat={})",
+								RefLabel(g), rule, isSideA ? "A" : "B", gotChair ? "chair" : "floor");
+							if (gotChair) ++guestsNeedingChairs;
 							++movedGuests;
 						}
 					}
 					if (movedGuests > 0) {
 						logger::info("Moved {} unarrived guest(s) to the venue after the wait", movedGuests);
-						if (!groundMarkersPlaced_ && totalSitters > venueRealSeats_) {
-							PlaceGroundSitMarkers(m, totalSitters - venueRealSeats_ + 2);
-							for (auto id : sitters) Native::EvaluateSoon(id);
-						}
 					}
 				}
 				const float altarDist = std::min(Dist(player, m[5]), Dist(player, m[0]));
