@@ -106,6 +106,8 @@ namespace MM::Forms
 		inline constexpr RE::FormID JobStewardFaction = 0x00050922;
 		inline constexpr RE::FormID FavorJarlsMakeFriends = 0x00087E24;
 		inline constexpr RE::FormID WICourierQuest = 0x00039F82;
+		inline constexpr RE::FormID WICourierContainerRef = 0x00039FB9;
+		inline constexpr RE::FormID WICourierItemCount = 0x00039FBB;
 		inline constexpr RE::FormID HiredThugBase = 0x00035B5E;
 		inline constexpr RE::FormID HiredThugNord = 0x000D783B;
 		inline constexpr RE::FormID RiftCrimeFaction = 0x0002816B;
@@ -242,6 +244,8 @@ namespace MM::Forms
 		RE::TESFaction*     guestFaction{ nullptr };
 		RE::TESQuest*       weddingQuest{ nullptr };   // SMMWed: engagement journal, venue aliases, guests, ceremony scene
 		RE::TESQuest*       wiCourierQuest{ nullptr };
+		RE::TESObjectREFR*  wiCourierContainer{ nullptr };
+		RE::TESGlobal*      wiCourierItemCount{ nullptr };
 		RE::TESQuest*       dialogueFollowerQuest{ nullptr };
 		RE::TESFaction*     potentialFollowerFaction{ nullptr };
 		RE::TESFaction*     riftCrimeFaction{ nullptr };

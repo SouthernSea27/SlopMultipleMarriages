@@ -520,11 +520,11 @@ def build_packages(vm, topic_ids):
         Record("PACK", ID["PACK_LoverScene"], make_package(vm, "LoverTravel", "SMMLoverSceneTravel", (ALIAS_LOC, A_LOVER_MARK, 0))),
         Record("PACK", ID["PACK_PlayerTravel"], make_package(vm, "PlayerTravel", "SMMPlayerTravel", (ALIAS_LOC, A_PLAYER_SPOT, 0))),
         Record("PACK", ID["PACK_ForceGreet"], make_package(vm, "ForceGreet", "SMMOfficiantForceGreet", None, quest=False, topic=vows, forcegreet_radius=450)),
-        Record("PACK", ID["PACK_GuestA"], make_package(vm, "GuestSitA", "SMMGuestSitA", (ALIAS_LOC, A_SIDE_A, 700), lock_interrupts=True, preferred_speed=PKDT_SPEED_RUN)),
-        Record("PACK", ID["PACK_GuestB"], make_package(vm, "GuestSitB", "SMMGuestSitB", (ALIAS_LOC, A_SIDE_B, 700), lock_interrupts=True, preferred_speed=PKDT_SPEED_RUN)),
-        Record("PACK", ID["PACK_GuestStandA"], make_package(vm, "Sandbox", "SMMGuestStandA", (ALIAS_LOC, A_SIDE_A, 450), stage_conds=True, calm_sandbox=True, lock_interrupts=True, preferred_speed=PKDT_SPEED_RUN)),
-        Record("PACK", ID["PACK_GuestStandB"], make_package(vm, "Sandbox", "SMMGuestStandB", (ALIAS_LOC, A_SIDE_B, 450), stage_conds=True, calm_sandbox=True, lock_interrupts=True, preferred_speed=PKDT_SPEED_RUN)),
-        Record("PACK", ID["PACK_FollowerWait"], make_package(vm, "Sandbox", "SMMFollowerWait", (NEAR_SELF, 0, 200), stage_conds=True, calm_sandbox=True, lock_interrupts=True)),
+        Record("PACK", ID["PACK_GuestA"], make_package(vm, "GuestSitA", "SMMGuestSitA", (ALIAS_LOC, A_SIDE_A, 450), lock_interrupts=True, preferred_speed=PKDT_SPEED_RUN)),
+        Record("PACK", ID["PACK_GuestB"], make_package(vm, "GuestSitB", "SMMGuestSitB", (ALIAS_LOC, A_SIDE_B, 450), lock_interrupts=True, preferred_speed=PKDT_SPEED_RUN)),
+        Record("PACK", ID["PACK_GuestStandA"], make_package(vm, "Sandbox", "SMMGuestStandA", (ALIAS_LOC, A_SIDE_A, 180), stage_conds=True, calm_sandbox=True, lock_interrupts=True)),
+        Record("PACK", ID["PACK_GuestStandB"], make_package(vm, "Sandbox", "SMMGuestStandB", (ALIAS_LOC, A_SIDE_B, 180), stage_conds=True, calm_sandbox=True, lock_interrupts=True)),
+        Record("PACK", ID["PACK_FollowerWait"], make_package(vm, "Sandbox", "SMMFollowerWait", (NEAR_SELF, 0, 120), stage_conds=True, calm_sandbox=True, lock_interrupts=True)),
         # spouses' "stay where they are" home (unchanged from 1.x)
         Record("PACK", ID["PACK_StayHere"], [sub("EDID", zstr("SMM_SandboxHere"))] + pack_subs(subs_of(vm["packages"]["Sandbox"]))),
     ]
@@ -534,8 +534,19 @@ def build_packages(vm, topic_ids):
 def build_scene(vm, topic_ids):
     pmap = {0x00047A18: ID["PACK_LoverScene"], 0x000FF7EF: ID["PACK_PriestScene"], 0x00047A1B: ID["PACK_ForceGreet"],
             0x00047A17: ID["PACK_PriestScene"], 0x000FF7F0: ID["PACK_PlayerTravel"], Q_WED: ID["QUST_Wed"]}
+    drop_actors = set(WITNESS_A) | set(WITNESS_B)
+    pairs = subs_of(vm["scene"])
     out = [sub("EDID", zstr("SMMWeddingScene"))]
-    for st, b in subs_of(vm["scene"]):
+    i = 0
+    while i < len(pairs):
+        st, b = pairs[i]
+        # Strip unused witness actor entries (ALID/LNAM/DNAM triples) from the scene actor list so
+        # unarrived or chattering witnesses can never pause/disrupt the ceremony scene.
+        if (st == "ALID" and len(b) == 4 and i + 2 < len(pairs)
+                and pairs[i + 1][0] == "LNAM" and pairs[i + 2][0] == "DNAM"
+                and struct.unpack("<I", b)[0] in drop_actors):
+            i += 3
+            continue
         if st == "FNAM" and len(out) == 1:
             b = u32(struct.unpack("<I", b)[0] & ~0x1)          # never begin on quest start: the DLL starts it
         elif st == "PNAM":
@@ -550,6 +561,7 @@ def build_scene(vm, topic_ids):
                 struct.pack_into("<I", c, CTDA_P1, ID["SCEN_Wedding"])
             b = bytes(c)
         out.append(sub(st, b))
+        i += 1
     return Record("SCEN", ID["SCEN_Wedding"], out)
 
 

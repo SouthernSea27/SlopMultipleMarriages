@@ -74,6 +74,31 @@ namespace MM
 			}
 			return Forms::Get().riftCrimeFaction;
 		}
+
+		// Adds the annulment notice directly to WICourier's holding chest and updates WICourierItemCount.
+		// Avoids Papyrus::CallMethod("WICourierScript") creating an unbound script instance with None properties
+		// when WICourier has not yet run in the save.
+		bool QueueCourierNotice()
+		{
+			auto& f = Forms::Get();
+			if (!f.wiCourierQuest || !f.wiCourierContainer || !f.wiCourierItemCount || !f.annulmentNote) {
+				logger::warn("Cannot queue courier notice: missing WICourier forms");
+				return false;
+			}
+			if (Running(f.wiCourierQuest)) {
+				// Wait until any in-progress courier delivery finishes (same as WICourierScript.WaitWhileRunning).
+				return false;
+			}
+			f.wiCourierContainer->AddObjectToContainer(f.annulmentNote, nullptr, 1, nullptr);
+			std::int32_t totalItems = 0;
+			for (const auto& [obj, entry] : f.wiCourierContainer->GetInventory()) {
+				if (obj && entry.first > 0) totalItems += entry.first;
+			}
+			f.wiCourierItemCount->value = static_cast<float>(std::max<std::int32_t>(totalItems, 1));
+			logger::info("Queued annulment notice in WICourierContainer (totalItems={}, WICourierItemCount={:.0f})",
+				totalItems, f.wiCourierItemCount->value);
+			return true;
+		}
 	}
 
 	Divorce& Divorce::Get()
@@ -777,10 +802,8 @@ namespace MM
 		for (auto& d : debts_) {
 			switch (d.state) {
 			case DivorceDebt::State::kPendingCourier:
-				if (now >= d.triggerDay && !PlayerBusy()) {
-					if (f.wiCourierQuest && f.annulmentNote) {
-						Papyrus::CallMethod(f.wiCourierQuest, "WICourierScript", "AddItemToContainer",
-							static_cast<RE::TESForm*>(f.annulmentNote), 1);
+				if (now >= d.triggerDay) {
+					if (QueueCourierNotice()) {
 						d.state = DivorceDebt::State::kCourierSent;
 						d.deadlineDay = now + kCourierFallbackDays;
 						logger::info("Dispatched WICourier with annulment notice for {} ({} gold; fallback day {:.2f})",
@@ -792,6 +815,12 @@ namespace MM
 				// If the player already has the notice in inventory (e.g. saved mid-delivery), show popup.
 				if (!popupOpen_ && player && f.annulmentNote && ItemCount(player, f.annulmentNote) > 0 && !PlayerBusy()) {
 					ShowAnnulmentPopup(d.spouse);
+				} else if (f.wiCourierContainer && f.annulmentNote && !Running(f.wiCourierQuest) &&
+				           player && ItemCount(player, f.annulmentNote) == 0 &&
+				           ItemCount(f.wiCourierContainer, f.annulmentNote) == 0) {
+					// Rescue saves (e.g. v2.3.1-v2.3.10) where kCourierSent was set without the notice ever entering WICourierContainer.
+					logger::info("Re-queuing missing annulment notice in WICourierContainer for {}", d.name);
+					QueueCourierNotice();
 				} else if (d.deadlineDay > 0.0f && now >= d.deadlineDay && !PlayerBusy()) {
 					// Fallback if the courier never caught up with the player after ~3 days.
 					d.state = DivorceDebt::State::kGracePeriod;

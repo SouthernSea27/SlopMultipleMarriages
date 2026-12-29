@@ -358,6 +358,27 @@ namespace MM::Guests
 			});
 		}
 
+		auto* world = !isTemple ? cell->GetbhkWorld() : nullptr;
+		const float worldScale = world ? RE::bhkWorld::GetWorldScale() : 0.0f;
+		const auto losFilter = static_cast<std::uint32_t>(RE::COL_LAYER::kLOS);
+
+		auto hasLineOfSight = [&](const RE::NiPoint3& a_from, const RE::NiPoint3& a_to) -> bool {
+			if (!world) return true;
+			const RE::NiPoint3 from{ a_from.x, a_from.y, a_from.z + 55.0f };
+			const RE::NiPoint3 fullTo{ a_to.x, a_to.y, a_to.z + 55.0f };
+			const RE::NiPoint3 delta = fullTo - from;
+			const float len = delta.Length();
+			if (len <= 45.0f) return true;
+			const RE::NiPoint3 to = from + delta * ((len - 35.0f) / len);
+			RE::BSReadLockGuard lock(world->worldLock);
+			RE::bhkPickData pick;
+			pick.rayInput.from = from * worldScale;
+			pick.rayInput.to = to * worldScale;
+			pick.rayInput.filterInfo = losFilter;
+			pick.ray = (to - from) * worldScale;
+			return !(world->PickObject(pick) && pick.rayOutput.HasHit() && pick.rayOutput.hitFraction < 0.95f);
+		};
+
 		std::size_t freeSeats = 0;
 		cell->ForEachReference([&](RE::TESObjectREFR* r) {
 			auto* base = r ? r->GetBaseObject() : nullptr;
@@ -370,7 +391,10 @@ namespace MM::Guests
 			for (auto& m : node->markers) {
 				if (!m.animationType.any(RE::BSFurnitureMarker::AnimationType::kSit)) continue;
 				const auto mp = MarkerWorld(r, m);
-				if (std::min(mp.GetDistance(posA), mp.GetDistance(posB)) > a_radius) continue;
+				const float dA = mp.GetDistance(posA);
+				const float dB = mp.GetDistance(posB);
+				if (std::min(dA, dB) > a_radius) continue;
+				if (!isTemple && !hasLineOfSight(dA <= dB ? posA : posB, mp)) continue;
 				const bool taken = std::ranges::any_of(seatedOthers, [&](const RE::NiPoint3& sp) { return sp.GetDistance(mp) < 45.0f; });
 				if (!taken) ++freeSeats;
 			}

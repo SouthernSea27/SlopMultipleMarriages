@@ -23,7 +23,7 @@ namespace MM
 		constexpr float kInPlace = 150.0f;            // fiancé / officiant at their marker
 		constexpr float kGuestArrived = 800.0f;       // guest near their side of the venue
 		constexpr float kSeatRadius = 1500.0f;
-		constexpr float kGuestSitRadius = 700.0f;     // matches SMMGuestSitA/B package radius
+		constexpr float kGuestSitRadius = 450.0f;     // matches SMMGuestSitA/B package radius
 		constexpr float kMaxGroundHeightDelta = 40.0f;
 		constexpr float kMaxWaitOutsideHeightDelta = 200.0f;
 		constexpr float kAtDoorDistance = 1000.0f;
@@ -774,10 +774,17 @@ namespace MM
 		}
 		if (guests_.size() <= cap) return;
 		auto& f = Forms::Get();
-		for (std::size_t i = cap; i < guests_.size(); ++i) {
-			const auto id = guests_[i];
-			if (i < guestSlots_.size() && guestSlots_[i] != kInvalidSlot) {
-				ClearAlias(guestSlots_[i]);
+		std::size_t dropped = 0;
+		const bool keepArrived = stage_ >= Stage::kGathering;
+		for (std::size_t i = guests_.size(); i > 0 && guests_.size() > cap; --i) {
+			const std::size_t idx = i - 1;
+			const auto id = guests_[idx];
+			auto* actor = Ref(id);
+			// On the wedding day, never un-invite guests who already walked to the venue:
+			// dropping them inside the room leaves them sandboxing right in front of the ceremony.
+			if (keepArrived && actor && Dist(actor, m[0]) < kStartDistance) continue;
+			if (idx < guestSlots_.size() && guestSlots_[idx] != kInvalidSlot) {
+				ClearAlias(guestSlots_[idx]);
 			} else if (f.weddingQuest) {
 				for (auto* base : f.weddingQuest->aliases) {
 					if (!base || base->GetVMTypeID() != RE::BGSRefAlias::VMTYPEID) continue;
@@ -787,14 +794,16 @@ namespace MM
 					}
 				}
 			}
-			if (auto* actor = Ref(id)) SetRank(actor, f.guestFaction, -1);
+			if (actor) SetRank(actor, f.guestFaction, -1);
 			Native::EvaluateSoon(id);
+			guests_.erase(guests_.begin() + static_cast<std::ptrdiff_t>(idx));
+			if (idx < guestSlots_.size()) guestSlots_.erase(guestSlots_.begin() + static_cast<std::ptrdiff_t>(idx));
+			if (idx < guestNames_.size()) guestNames_.erase(guestNames_.begin() + static_cast<std::ptrdiff_t>(idx));
+			++dropped;
 		}
-		const auto dropped = guests_.size() - cap;
-		guests_.resize(cap);
-		if (guestSlots_.size() > cap) guestSlots_.resize(cap);
-		guestNames_.resize(std::min(guestNames_.size(), cap));
-		logger::info("Seat limit: {} seat(s) (cap {}), {} guest(s) sent home", *seats, cap, dropped);
+		if (dropped > 0) {
+			logger::info("Seat limit: {} seat(s) (cap {}), {} guest(s) sent home ({} kept)", *seats, cap, dropped, guests_.size());
+		}
 	}
 
 	namespace
@@ -1082,6 +1091,30 @@ namespace MM
 			}
 		}
 		QuestStage(Forms::Stage::Day);
+		if (haveVenue) {
+			auto ensureAlias = [](std::uint32_t a_slot, RE::TESObjectREFR* a_expected) {
+				if (!a_expected) return;
+				auto* al = AliasByID(Forms::Get().weddingQuest, a_slot);
+				if (!al || al->GetReference() != a_expected) {
+					Force(a_slot, a_expected);
+				}
+			};
+			ensureAlias(Forms::Alias::Officiant, Officiant());
+			ensureAlias(Forms::Alias::Lover, Fiance());
+			ensureAlias(Forms::Alias::Center, m[0]);
+			ensureAlias(Forms::Alias::OfficiantMarker, m[1]);
+			ensureAlias(Forms::Alias::LoverMarker, m[2]);
+			ensureAlias(Forms::Alias::SideA, m[3]);
+			ensureAlias(Forms::Alias::SideB, m[4]);
+			ensureAlias(Forms::Alias::PlayerSpot, m[5]);
+			// If the officiant is an existing spouse, temporarily strip their home sandbox override so it doesn't fight the ceremony.
+			if (auto* off = Officiant(); off && Spouses::Get().IsSpouse(off->GetFormID()) && Papyrus::HasPapyrusUtil()) {
+				for (auto* pkg : Forms::AllHomePackages()) {
+					Papyrus::CallStatic("ActorUtil", "RemovePackageOverride", off, pkg);
+				}
+				Native::EvaluateSoon(off->GetFormID());
+			}
+		}
 		ApplySeatLimit();
 		ApplyGuestPackages();
 		venueRealSeats_ = 0;
@@ -1133,6 +1166,21 @@ namespace MM
 		officiantStuckTicks_ = 0;
 		std::array<RE::TESObjectREFR*, 6> m{};
 		if (ResolveVenue(venue_, m)) {
+			auto ensureAlias = [](std::uint32_t a_slot, RE::TESObjectREFR* a_expected) {
+				if (!a_expected) return;
+				auto* al = AliasByID(Forms::Get().weddingQuest, a_slot);
+				if (!al || al->GetReference() != a_expected) {
+					Force(a_slot, a_expected);
+				}
+			};
+			ensureAlias(Forms::Alias::Officiant, Officiant());
+			ensureAlias(Forms::Alias::Lover, Fiance());
+			ensureAlias(Forms::Alias::Center, m[0]);
+			ensureAlias(Forms::Alias::OfficiantMarker, m[1]);
+			ensureAlias(Forms::Alias::LoverMarker, m[2]);
+			ensureAlias(Forms::Alias::SideA, m[3]);
+			ensureAlias(Forms::Alias::SideB, m[4]);
+			ensureAlias(Forms::Alias::PlayerSpot, m[5]);
 			if (auto* officiant = Officiant(); officiant && Dist(officiant, m[1]) > 120.0f) {
 				officiant->MoveTo(m[1]);
 				officiant->EvaluatePackage(true, false);
@@ -1178,6 +1226,9 @@ namespace MM
 		QuestStage(Forms::Stage::Arranged);
 		ReleaseFollowerBehavior();
 		ReleaseGuestPackages();
+		if (auto* off = Officiant(); off && Spouses::Get().IsSpouse(off->GetFormID())) {
+			Spouses::Get().ApplyHomeFor(off->GetFormID());
+		}
 		// Keep ground markers until the next gathering (sit packages remain valid at stage 10).
 		guestLastPos_.clear();
 		guestStuckTicks_.clear();
@@ -1303,11 +1354,23 @@ namespace MM
 			};
 
 			std::vector<RE::FormID> newlySteered;
+			auto hasLiveWeddingAlias = [&](RE::Actor* a_actor) {
+				if (!a_actor || !f.weddingQuest) return false;
+				for (std::uint32_t s : Forms::Alias::WitnessA) {
+					if (auto* al = AliasByID(f.weddingQuest, s); al && al->GetActorReference() == a_actor) return true;
+				}
+				for (std::uint32_t s : Forms::Alias::WitnessB) {
+					if (auto* al = AliasByID(f.weddingQuest, s); al && al->GetActorReference() == a_actor) return true;
+				}
+				for (std::uint32_t s = Forms::Alias::GuestFirst; s < endSlot; ++s) {
+					if (auto* al = AliasByID(f.weddingQuest, s); al && al->GetActorReference() == a_actor) return true;
+				}
+				return false;
+			};
 			for (auto* a : activeFollowers) {
 				const auto id = a->GetFormID();
-				const bool alreadyGuest = std::ranges::find(guests_, id) != guests_.end();
 				std::uint32_t slot = 0;
-				if (!alreadyGuest) {
+				if (!hasLiveWeddingAlias(a)) {
 					while (nextSlot < endSlot && slotOccupied(nextSlot)) ++nextSlot;
 					if (nextSlot < endSlot) {
 						slot = nextSlot++;
@@ -1328,14 +1391,16 @@ namespace MM
 				newlySteered.push_back(id);
 				Native::EvaluateSoon(id);
 			}
-			// Re-evaluate once more after SFF's yield tick has had time to strip its follow override.
-			Later(1500ms, [newlySteered = std::move(newlySteered)]() {
-				for (auto id : newlySteered) {
-					if (auto* a = Ref(id); a && a->Is3DLoaded() && !a->IsDead()) {
-						a->EvaluatePackage(true, false);
+			// Re-evaluate twice after SFF's 1 s yield tick has stripped its follow/sandbox overrides.
+			for (auto delay : { 1500ms, 3000ms }) {
+				Later(delay, [newlySteered]() {
+					for (auto id : newlySteered) {
+						if (auto* a = Ref(id); a && a->Is3DLoaded() && !a->IsDead()) {
+							a->EvaluatePackage(true, false);
+						}
 					}
-				}
-			});
+				});
+			}
 			logger::info("Wedding follower behavior (Sit as guests): steered {} active follower(s) (total {})",
 				activeFollowers.size(), followerSteered_.size());
 			return;
@@ -1518,6 +1583,9 @@ namespace MM
 		const auto guestIds = guests_;
 		ReleaseFollowerBehavior();
 		ReleaseGuestPackages();
+		if (auto* off = Officiant(); off && Spouses::Get().IsSpouse(off->GetFormID())) {
+			Spouses::Get().ApplyHomeFor(off->GetFormID());
+		}
 		ReleaseGuests();
 		guestLastPos_.clear();
 		guestStuckTicks_.clear();
@@ -1551,6 +1619,7 @@ namespace MM
 	void Courtship::EndReception()
 	{
 		RE::FormID sp = 0;
+		RE::FormID offSpouse = 0;
 		std::vector<RE::FormID> guestIds;
 		{
 			std::scoped_lock l(lock_);
@@ -1558,6 +1627,9 @@ namespace MM
 			Scene("Stop");
 			QuestStage(Forms::Stage::Done);
 			guestIds = guests_;
+			if (auto* off = Officiant(); off && Spouses::Get().IsSpouse(off->GetFormID())) {
+				offSpouse = off->GetFormID();
+			}
 			ReleaseFollowerBehavior();
 			ReleaseGuestPackages();
 			ReleaseGuests();
@@ -1578,6 +1650,7 @@ namespace MM
 			for (auto id : guestIds) Native::EvaluateSoon(id);
 		});
 		if (sp) Spouses::Get().ApplyHomeFor(sp);
+		if (offSpouse && offSpouse != sp) Spouses::Get().ApplyHomeFor(offSpouse);
 		logger::info("Wedding reception ended");
 	}
 
@@ -1591,6 +1664,9 @@ namespace MM
 		for (auto id : guests_) Native::EvaluateSoon(id);
 		ReleaseFollowerBehavior();
 		ReleaseGuestPackages();
+		if (auto* off = Officiant(); off && Spouses::Get().IsSpouse(off->GetFormID())) {
+			Spouses::Get().ApplyHomeFor(off->GetFormID());
+		}
 		ReleaseGuests();
 		StopWeddingQuest();
 		CleanupGroundMarkers(true);
@@ -1680,8 +1756,8 @@ namespace MM
 							}
 						}
 					}
-				} else if (waited_ >= 10.0f && static_cast<int>(waited_) % 5 == 0 && groundMarkers_.size() < totalSitters) {
-					// Fallback for arrived guests/followers who stood still (unseated across the previous 5 s check).
+				} else if (waited_ >= 6.0f && static_cast<int>(waited_) % 3 == 0 && groundMarkers_.size() < totalSitters) {
+					// Fallback for arrived guests/followers who stayed standing because chairs are full or unreachable.
 					std::vector<RE::Actor*> unseated;
 					for (auto id : sitters) {
 						if (groundFallbackGuests_.contains(id)) continue;

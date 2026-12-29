@@ -62,19 +62,26 @@ namespace MM
 				const float scale = RE::bhkWorld::GetWorldScale();
 				const auto filter = static_cast<std::uint32_t>(RE::COL_LAYER::kLOS);
 
-				// Horizontal wall guard at waist height (origin -> target).
-				const RE::NiPoint3 hFrom{ a_origin.x, a_origin.y, a_origin.z + 60.0f };
-				const RE::NiPoint3 hTo{ a_target.x, a_target.y, a_origin.z + 60.0f };
-				const RE::NiPoint3 hDelta = hTo - hFrom;
+				// Horizontal wall/altar guard at both knee height (+35) and waist height (+60)
+				// so waist-high tables/healing altars stop the ray instead of snapping markers on top of them.
+				const RE::NiPoint3 hDelta{ a_target.x - a_origin.x, a_target.y - a_origin.y, 0.0f };
 				const float hLen = hDelta.Length();
 				if (hLen > 10.0f) {
-					RE::bhkPickData pick;
-					pick.rayInput.from = hFrom * scale;
-					pick.rayInput.to = hTo * scale;
-					pick.rayInput.filterInfo = filter;
-					pick.ray = (hTo - hFrom) * scale;
-					if (world->PickObject(pick) && pick.rayOutput.HasHit() && pick.rayOutput.hitFraction < 0.95f) {
-						const float safeFrac = std::max(0.0f, pick.rayOutput.hitFraction - (40.0f / hLen));
+					float bestFrac = 1.0f;
+					for (float zOff : { 35.0f, 60.0f }) {
+						const RE::NiPoint3 hFrom{ a_origin.x, a_origin.y, a_origin.z + zOff };
+						const RE::NiPoint3 hTo{ a_target.x, a_target.y, a_origin.z + zOff };
+						RE::bhkPickData pick;
+						pick.rayInput.from = hFrom * scale;
+						pick.rayInput.to = hTo * scale;
+						pick.rayInput.filterInfo = filter;
+						pick.ray = (hTo - hFrom) * scale;
+						if (world->PickObject(pick) && pick.rayOutput.HasHit() && pick.rayOutput.hitFraction < 0.95f) {
+							bestFrac = std::min(bestFrac, pick.rayOutput.hitFraction);
+						}
+					}
+					if (bestFrac < 0.95f) {
+						const float safeFrac = std::max(0.0f, bestFrac - (40.0f / hLen));
 						pos.x = a_origin.x + hDelta.x * safeFrac;
 						pos.y = a_origin.y + hDelta.y * safeFrac;
 					}
