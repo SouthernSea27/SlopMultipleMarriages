@@ -39,6 +39,7 @@ ID = dict(
     SCEN_Wedding=L(0x820), PACK_PriestTravel=L(0x821), PACK_LoverTravel=L(0x822), PACK_PlayerTravel=L(0x823),
     PACK_ForceGreet=L(0x824), PACK_GuestA=L(0x825), PACK_GuestB=L(0x826),
     PACK_GuestStandA=L(0x827), PACK_GuestStandB=L(0x828), PACK_FollowerWait=L(0x829),
+    PACK_PriestScene=L(0x82A), PACK_LoverScene=L(0x82B),
     MGEF_Venue=L(0x830), SPEL_Venue=L(0x831), BOOK_Annulment=L(0x832), BOOK_ThugContract=L(0x833),
     DIAL_Remarry=L(0x840), DLBR_Remarry=L(0x841), INFO_Remarry=L(0x842),     # 0x842-0x84C: one per price tier
     DIAL_Divorce=L(0x850), DLBR_Divorce=L(0x851), INFO_Divorce=L(0x852),
@@ -515,6 +516,8 @@ def build_packages(vm, topic_ids):
     recs = [
         Record("PACK", ID["PACK_PriestTravel"], make_package(vm, "PriestTravel", "SMMOfficiantTravel", (ALIAS_LOC, A_OFF_MARK, 0), preferred_speed=PKDT_SPEED_RUN)),
         Record("PACK", ID["PACK_LoverTravel"], make_package(vm, "LoverTravel", "SMMLoverTravel", (ALIAS_LOC, A_LOVER_MARK, 0), preferred_speed=PKDT_SPEED_RUN)),
+        Record("PACK", ID["PACK_PriestScene"], make_package(vm, "PriestTravel", "SMMOfficiantSceneTravel", (ALIAS_LOC, A_OFF_MARK, 0))),
+        Record("PACK", ID["PACK_LoverScene"], make_package(vm, "LoverTravel", "SMMLoverSceneTravel", (ALIAS_LOC, A_LOVER_MARK, 0))),
         Record("PACK", ID["PACK_PlayerTravel"], make_package(vm, "PlayerTravel", "SMMPlayerTravel", (ALIAS_LOC, A_PLAYER_SPOT, 0))),
         Record("PACK", ID["PACK_ForceGreet"], make_package(vm, "ForceGreet", "SMMOfficiantForceGreet", None, quest=False, topic=vows, forcegreet_radius=450)),
         Record("PACK", ID["PACK_GuestA"], make_package(vm, "GuestSitA", "SMMGuestSitA", (ALIAS_LOC, A_SIDE_A, 700), lock_interrupts=True, preferred_speed=PKDT_SPEED_RUN)),
@@ -529,8 +532,8 @@ def build_packages(vm, topic_ids):
 
 
 def build_scene(vm, topic_ids):
-    pmap = {0x00047A18: ID["PACK_LoverTravel"], 0x000FF7EF: ID["PACK_PriestTravel"], 0x00047A1B: ID["PACK_ForceGreet"],
-            0x00047A17: ID["PACK_PriestTravel"], 0x000FF7F0: ID["PACK_PlayerTravel"], Q_WED: ID["QUST_Wed"]}
+    pmap = {0x00047A18: ID["PACK_LoverScene"], 0x000FF7EF: ID["PACK_PriestScene"], 0x00047A1B: ID["PACK_ForceGreet"],
+            0x00047A17: ID["PACK_PriestScene"], 0x000FF7F0: ID["PACK_PlayerTravel"], Q_WED: ID["QUST_Wed"]}
     out = [sub("EDID", zstr("SMMWeddingScene"))]
     for st, b in subs_of(vm["scene"]):
         if st == "FNAM" and len(out) == 1:

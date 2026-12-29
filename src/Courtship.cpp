@@ -1133,7 +1133,7 @@ namespace MM
 		QuestStage(Forms::Stage::Arranged);
 		ReleaseFollowerBehavior();
 		ReleaseGuestPackages();
-		CleanupGroundMarkers(true);
+		// Keep ground markers until the next gathering (sit packages remain valid at stage 10).
 		guestLastPos_.clear();
 		guestStuckTicks_.clear();
 		stage_ = Stage::kArranged;
@@ -1721,19 +1721,21 @@ namespace MM
 						const RE::NiPoint3 right{ back.y, -back.x, 0.0f };
 
 						std::vector<RE::NiPoint3> usedSpots;
+						std::size_t guestsInside = 0;
 						for (auto id : sitters) {
 							auto* s = Ref(id);
 							if (!s || s->IsDead() || s->IsDisabled()) continue;
 							if (std::min(Dist(s, m[3]), Dist(s, m[4])) < kGuestArrived) {
 								usedSpots.push_back(s->GetPosition());
+								++guestsInside;
 							}
 						}
 						if (player && player->GetParentCell() == venueCell) usedSpots.push_back(player->GetPosition());
 						if (lover && lover->GetParentCell() == venueCell) usedSpots.push_back(lover->GetPosition());
 						if (officiant && officiant->GetParentCell() == venueCell) usedSpots.push_back(officiant->GetPosition());
 
-						std::vector<RE::NiPoint3> seats;
-						for (auto& s : Guests::FindSeatsNear(m[0], kSeatRadius)) seats.push_back(s.pos);
+						const auto seatSpots = Guests::FindSeatsNear(m[0], kSeatRadius);
+						std::vector<bool> claimedSeats(seatSpots.size(), false);
 
 						const RE::NiPoint3 keepClear[4] = { center, m[1]->GetPosition(), m[2]->GetPosition(), m[5]->GetPosition() };
 						auto dist2D = [](const RE::NiPoint3& p, const RE::NiPoint3& q) {
@@ -1784,8 +1786,8 @@ namespace MM
 										if (dist2D(snapped, kc) < 130.0f) { blocked = true; break; }
 									}
 									if (blocked) continue;
-									for (const auto& sp : seats) {
-										if (dist2D(snapped, sp) < 70.0f) { blocked = true; break; }
+									for (const auto& sp : seatSpots) {
+										if (dist2D(snapped, sp.pos) < 70.0f) { blocked = true; break; }
 									}
 									if (blocked) continue;
 									for (const auto& up : usedSpots) {
@@ -1795,6 +1797,50 @@ namespace MM
 										usedSpots.push_back(snapped);
 										return snapped;
 									}
+								}
+							}
+
+							// Floor is tight, but if there are still more free chairs than guests inside,
+							// place the guest right next to a free reachable chair so their sit package seats them.
+							if (guestsInside < venueRealSeats_) {
+								std::size_t bestIdx = seatSpots.size();
+								float bestChairDist = 1e9f;
+								for (std::size_t si = 0; si < seatSpots.size(); ++si) {
+									if (claimedSeats[si]) continue;
+									const auto& sp = seatSpots[si];
+									if (std::min(sp.pos.GetDistance(sideA), sp.pos.GetDistance(sideB)) > kGuestSitRadius) continue;
+									bool taken = false;
+									for (const auto& up : usedSpots) {
+										if (dist2D(sp.pos, up) < 55.0f) { taken = true; break; }
+									}
+									if (taken) continue;
+									const float d = dist2D(sp.pos, origin);
+									if (d < bestChairDist) {
+										bestChairDist = d;
+										bestIdx = si;
+									}
+								}
+								if (bestIdx < seatSpots.size()) {
+									claimedSeats[bestIdx] = true;
+									const auto& sp = seatSpots[bestIdx];
+									const RE::NiPoint3 fwd{ std::sin(sp.heading), std::cos(sp.heading), 0.0f };
+									const RE::NiPoint3 sideDir{ std::cos(sp.heading), -std::sin(sp.heading), 0.0f };
+									const RE::NiPoint3 candidates[] = {
+										sp.pos + fwd * 45.0f,
+										sp.pos + fwd * 30.0f,
+										sp.pos + sideDir * 45.0f,
+										sp.pos - sideDir * 45.0f,
+									};
+									RE::NiPoint3 chosen = sp.pos;
+									for (const auto& cand : candidates) {
+										const RE::NiPoint3 snapped = SnapToGround(venueCell, sp.pos, cand);
+										if (std::abs(snapped.z - sp.pos.z) <= kMaxGroundHeightDelta) {
+											chosen = snapped;
+											break;
+										}
+									}
+									usedSpots.push_back(chosen);
+									return chosen;
 								}
 							}
 							return std::nullopt;
@@ -1823,6 +1869,7 @@ namespace MM
 							if (venueCell->IsAttached()) g->SetPosition(*spot, true);
 							g->EvaluatePackage(true, false);
 							logger::info("Moved late guest {} to venue (rule={}, side={})", RefLabel(g), rule, isSideA ? "A" : "B");
+							++guestsInside;
 							++movedGuests;
 						}
 					}
