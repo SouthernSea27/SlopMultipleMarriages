@@ -415,14 +415,18 @@ def build_dialogue(vm, voice_rows, info_map, topic_map):
 
 
 # ---------------------------------------------------------------- packages and scene
+SIT_CROSS_LEGGED_MARKER = 0x000C4EFD
+
+
 def make_package(vm, name, edid, pldt=None, stage_conds=False, quest=True, topic=None, calm_sandbox=False,
-                 keep_married_end=False, forcegreet_radius=None):
+                 keep_married_end=False, forcegreet_radius=None, sit_marker=None, lock_interrupts=False,
+                 min_stage=None):
     pairs = subs_of(vm["packages"][name])
     unams = [b[0] for st, b in pairs if st == "UNAM" and len(b) == 1]
     calm_overrides = {
         0x01: b"\x00",       # Allow Eating
         0x03: b"\x00",       # Allow Sleeping
-        0x04: b"\x01",       # Allow Conversation
+        0x04: b"\x00",       # Allow Conversation (disabled so guests/followers don't leave formation to chat)
         0x05: b"\x00",       # Allow Idle Markers
         0x06: b"\x00",       # Allow Sitting (handled by SMMGuestSitA/B; fallback stands calmly)
         0x07: b"\x00",       # Allow Wandering
@@ -431,10 +435,18 @@ def make_package(vm, name, edid, pldt=None, stage_conds=False, quest=True, topic
     }
     patched_unams = set()
     fg_patched = False
+    sit_patched = False
     out, first_pldt_done = [], False
     data_idx = -1
     in_data = False
     for st, b in pairs:
+        if st == "PKDT" and lock_interrupts and len(b) == 12:
+            # Clear RandomConversations (0x0002), ObserveCombat (0x0004), AllowIdleChatter (0x0080),
+            # WorldInteractions (0x0200), keeping HellosToPlayer (0x0001).
+            pk = bytearray(b)
+            struct.pack_into("<H", pk, 8, 0x0001)
+            out.append((st, bytes(pk)))
+            continue
         if st == "CTDA":
             c = bytearray(b)
             if struct.unpack_from("<I", c, CTDA_P1)[0] == Q_WED:
@@ -444,6 +456,8 @@ def make_package(vm, name, edid, pldt=None, stage_conds=False, quest=True, topic
                 val = struct.unpack_from("<f", c, 4)[0]
                 if not keep_married_end and func == F_GetStage and op == LT and val == 100.0:
                     struct.pack_into("<f", c, 4, float(ST_DONE))
+                if min_stage is not None and func == F_GetStage and op == GE and val == 10.0:
+                    struct.pack_into("<f", c, 4, float(min_stage))
             out.append((st, bytes(c)))
             continue
         if st == "QNAM":
@@ -465,6 +479,11 @@ def make_package(vm, name, edid, pldt=None, stage_conds=False, quest=True, topic
                     out.append((st, struct.pack("<IIi", p_typ, p_ref, forcegreet_radius)))
                     fg_patched = True
                     continue
+            if st == "PTDA" and sit_marker is not None:
+                # TargetType 1 = ObjectID (only sit on our placed SitCrossLeggedMarker, never distant chairs)
+                out.append((st, struct.pack("<III", 1, sit_marker, 0)))
+                sit_patched = True
+                continue
             if calm_sandbox and data_idx < len(unams) and unams[data_idx] in calm_overrides:
                 u = unams[data_idx]
                 patched_unams.add(u)
@@ -480,6 +499,8 @@ def make_package(vm, name, edid, pldt=None, stage_conds=False, quest=True, topic
         assert 0x07 in patched_unams and 0x1D in patched_unams, f"calm_sandbox failed on {edid}: {patched_unams}"
     if forcegreet_radius is not None:
         assert fg_patched, f"forcegreet_radius failed to patch PLDT on {edid}"
+    if sit_marker is not None:
+        assert sit_patched, f"sit_marker failed to patch PTDA on {edid}"
     if stage_conds:
         ins = next(i for i, (st, _) in enumerate(out) if st == "PKCU")
         out[ins:ins] = [("CTDA", ctda(F_GetStage, ID["QUST_Wed"], GE, float(ST_ARRANGED))),
@@ -491,6 +512,7 @@ def make_package(vm, name, edid, pldt=None, stage_conds=False, quest=True, topic
 
 
 ALIAS_LOC = 8      # PLDT location type: reference alias
+NEAR_SELF = 12     # PLDT location type: near self
 
 
 def build_packages(vm, topic_ids):
@@ -500,11 +522,11 @@ def build_packages(vm, topic_ids):
         Record("PACK", ID["PACK_LoverTravel"], make_package(vm, "LoverTravel", "SMMLoverTravel", (ALIAS_LOC, A_LOVER_MARK, 0))),
         Record("PACK", ID["PACK_PlayerTravel"], make_package(vm, "PlayerTravel", "SMMPlayerTravel", (ALIAS_LOC, A_PLAYER_SPOT, 0))),
         Record("PACK", ID["PACK_ForceGreet"], make_package(vm, "ForceGreet", "SMMOfficiantForceGreet", None, quest=False, topic=vows, forcegreet_radius=450)),
-        Record("PACK", ID["PACK_GuestA"], make_package(vm, "GuestSitA", "SMMGuestSitA", (ALIAS_LOC, A_SIDE_A, 700))),
-        Record("PACK", ID["PACK_GuestB"], make_package(vm, "GuestSitB", "SMMGuestSitB", (ALIAS_LOC, A_SIDE_B, 700))),
-        Record("PACK", ID["PACK_GuestStandA"], make_package(vm, "Sandbox", "SMMGuestStandA", (ALIAS_LOC, A_SIDE_A, 450), stage_conds=True, calm_sandbox=True)),
-        Record("PACK", ID["PACK_GuestStandB"], make_package(vm, "Sandbox", "SMMGuestStandB", (ALIAS_LOC, A_SIDE_B, 450), stage_conds=True, calm_sandbox=True)),
-        Record("PACK", ID["PACK_FollowerWait"], make_package(vm, "Sandbox", "SMMFollowerWait", (12, 0, 250), stage_conds=True, calm_sandbox=True)),
+        Record("PACK", ID["PACK_GuestA"], make_package(vm, "GuestSitA", "SMMGuestSitA", (NEAR_SELF, 0, 180), sit_marker=SIT_CROSS_LEGGED_MARKER, lock_interrupts=True, min_stage=ST_DAY)),
+        Record("PACK", ID["PACK_GuestB"], make_package(vm, "GuestSitB", "SMMGuestSitB", (NEAR_SELF, 0, 180), sit_marker=SIT_CROSS_LEGGED_MARKER, lock_interrupts=True, min_stage=ST_DAY)),
+        Record("PACK", ID["PACK_GuestStandA"], make_package(vm, "Sandbox", "SMMGuestStandA", (ALIAS_LOC, A_SIDE_A, 220), stage_conds=True, calm_sandbox=True, lock_interrupts=True)),
+        Record("PACK", ID["PACK_GuestStandB"], make_package(vm, "Sandbox", "SMMGuestStandB", (ALIAS_LOC, A_SIDE_B, 220), stage_conds=True, calm_sandbox=True, lock_interrupts=True)),
+        Record("PACK", ID["PACK_FollowerWait"], make_package(vm, "Sandbox", "SMMFollowerWait", (NEAR_SELF, 0, 200), stage_conds=True, calm_sandbox=True, lock_interrupts=True)),
         # spouses' "stay where they are" home (unchanged from 1.x)
         Record("PACK", ID["PACK_StayHere"], [sub("EDID", zstr("SMM_SandboxHere"))] + pack_subs(subs_of(vm["packages"]["Sandbox"]))),
     ]

@@ -88,7 +88,8 @@ namespace MM
 		void ApplyFollowerBehavior(const std::array<RE::TESObjectREFR*, 6>& a_m, bool a_reset = true);
 		void ReleaseFollowerBehavior();
 		void ReleaseGuests();
-		void PlaceGroundSitMarkers(const std::array<RE::TESObjectREFR*, 6>& a_m, std::size_t a_count);
+		void PlaceFormationAndSeat(const std::array<RE::TESObjectREFR*, 6>& a_m,
+			const std::vector<RE::FormID>& a_onlyActors = {});
 		void CleanupGroundMarkers(bool a_defer = false, std::vector<RE::FormID> a_reevalAfter = {});
 		void DeleteGroundMarkersNow(const std::vector<RE::FormID>& a_ids);
 		void RetryPendingGroundCleanup();
@@ -137,6 +138,7 @@ namespace MM
 		std::unordered_map<RE::FormID, RE::NiPoint3> guestLastPos_;
 		std::unordered_map<RE::FormID, int>          guestStuckTicks_;
 		std::unordered_set<RE::FormID>               groundFallbackGuests_;
+		std::unordered_set<RE::FormID>               seatedFormation_;
 		CourtshipStatus         cachedStatus_{};
 	};
 }

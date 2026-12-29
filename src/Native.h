@@ -33,7 +33,8 @@ namespace MM::Native
 		auto* audio = RE::BSAudioManager::GetSingleton();
 		if (!desc || !audio) return;
 		RE::BSSoundHandle h;
-		if (audio->BuildSoundDataFromDescriptor(h, desc)) {
+		if (audio->BuildSoundDataFromDescriptor(h, desc, 0x10)) {
+			h.SetVolume(1.0f);
 			h.Play();
 		}
 	}
@@ -52,7 +53,8 @@ namespace MM::Native
 		if (auto* ps = a_item->As<RE::BGSPickupPutdownSounds>(); ps && ps->pickupSound) {
 			if (auto* audio = RE::BSAudioManager::GetSingleton()) {
 				RE::BSSoundHandle h;
-				if (audio->BuildSoundDataFromDescriptor(h, ps->pickupSound)) {
+				if (audio->BuildSoundDataFromDescriptor(h, ps->pickupSound, 0x10)) {
+					h.SetVolume(1.0f);
 					h.Play();
 					return;
 				}
