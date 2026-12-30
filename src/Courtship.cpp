@@ -611,19 +611,126 @@ namespace MM
 	void Courtship::SetOfficiant(RE::FormID a_ref)
 	{
 		std::scoped_lock l(lock_);
+		if (stage_ >= Stage::kCeremony) {
+			Notify("Cannot change the officiant once the ceremony has started.");
+			return;
+		}
+		RE::Actor* nextOff = nullptr;
 		if (a_ref == 0) {
-			officiant_ = 0;
-			RefreshStatus();
-			return;
+			if (stage_ == Stage::kArranged || stage_ == Stage::kGathering) {
+				auto* m = Forms::Maramal();
+				if (!m || m->IsDead()) {
+					Notify("Maramal is unavailable to lead the wedding.");
+					return;
+				}
+				nextOff = m;
+			} else {
+				officiant_ = 0;
+				RefreshStatus();
+				return;
+			}
+		} else {
+			auto* a = Ref(a_ref);
+			if (!a || a->IsPlayerRef() || a->IsDead() || a->IsChild() || a->GetFormID() == fiance_) {
+				Notify("That NPC can't officiate the wedding.");
+				return;
+			}
+			nextOff = a;
 		}
-		auto* a = Ref(a_ref);
-		if (!a || a->IsPlayerRef() || a->IsDead() || a->IsChild() || a->GetFormID() == fiance_) {
-			Notify("That NPC can't officiate the wedding.");
-			return;
+
+		auto* oldOff = Officiant();
+		officiant_ = (a_ref == 0) ? 0 : nextOff->GetFormID();
+
+		if (stage_ == Stage::kArranged || stage_ == Stage::kGathering) {
+			auto& f = Forms::Get();
+			const bool hasPU = Papyrus::HasPapyrusUtil();
+			const auto nextID = nextOff->GetFormID();
+
+			if (oldOff && oldOff != nextOff) {
+				deferredPlace_.erase(oldOff->GetFormID());
+				if (stage_ == Stage::kGathering && Spouses::Get().IsSpouse(oldOff->GetFormID())) {
+					Spouses::Get().ApplyHomeFor(oldOff->GetFormID());
+				}
+			}
+
+			// If the new officiant was on the guest list, remove them from guests first.
+			if (auto it = std::ranges::find(guests_, nextID); it != guests_.end()) {
+				const auto idx = static_cast<std::size_t>(std::distance(guests_.begin(), it));
+				if (idx < guestSlots_.size() && guestSlots_[idx] != kInvalidSlot) {
+					ClearAlias(guestSlots_[idx]);
+				}
+				if (hasPU) {
+					for (auto* pkg : { f.guestSitAPkg, f.guestSitBPkg, f.guestStandAPkg, f.guestStandBPkg }) {
+						if (pkg) Papyrus::CallStatic("ActorUtil", "RemovePackageOverride", nextOff, pkg);
+					}
+				}
+				SetRank(nextOff, f.guestFaction, -1);
+				guestSteered_.erase(nextID);
+				deferredPlace_.erase(nextID);
+				guestLastPos_.erase(nextID);
+				guestStuckTicks_.erase(nextID);
+				helpSitterState_.erase(nextID);
+				guests_.erase(it);
+				if (idx < guestSlots_.size()) guestSlots_.erase(guestSlots_.begin() + static_cast<std::ptrdiff_t>(idx));
+				if (idx < guestNames_.size()) guestNames_.erase(guestNames_.begin() + static_cast<std::ptrdiff_t>(idx));
+			}
+
+			// If the new officiant was being steered as an active follower, release them first.
+			if (auto it = std::ranges::find(followerSteered_, nextID); it != followerSteered_.end()) {
+				const auto fi = static_cast<std::size_t>(std::distance(followerSteered_.begin(), it));
+				const auto slot = fi < followerSlots_.size() ? followerSlots_[fi] : 0u;
+				if (slot != 0) ClearAlias(slot);
+				if (hasPU) {
+					for (auto* pkg : { f.guestSitAPkg, f.guestSitBPkg, f.guestStandAPkg, f.guestStandBPkg, f.followerWaitPkg }) {
+						if (pkg) Papyrus::CallStatic("ActorUtil", "RemovePackageOverride", nextOff, pkg);
+					}
+				}
+				SetRank(nextOff, f.guestFaction, -1);
+				deferredPlace_.erase(nextID);
+				guestLastPos_.erase(nextID);
+				guestStuckTicks_.erase(nextID);
+				helpSitterState_.erase(nextID);
+				followerSteered_.erase(it);
+				if (fi < followerSlots_.size()) followerSlots_.erase(followerSlots_.begin() + static_cast<std::ptrdiff_t>(fi));
+			}
+
+			Force(Forms::Alias::Officiant, nextOff);
+			if (oldOff && oldOff != nextOff) {
+				Native::EvaluateSoon(oldOff->GetFormID());
+			}
+
+			if (stage_ == Stage::kGathering) {
+				if (Spouses::Get().IsSpouse(nextID) && hasPU) {
+					for (auto* pkg : Forms::AllHomePackages()) {
+						Papyrus::CallStatic("ActorUtil", "RemovePackageOverride", nextOff, pkg);
+					}
+				}
+				missingPrincipalNotified_ = false;
+				settleNotified_ = false;
+				officiantLastPos_ = {};
+				officiantStuckTicks_ = 0;
+
+				std::array<RE::TESObjectREFR*, 6> m{};
+				if (ResolveVenue(venue_, m)) {
+					if (nextOff->IsInCombat() || nextOff == CurrentDialogueSpeaker()) {
+						deferredPlace_.insert(nextID);
+					} else if (Dist(nextOff, m[1]) >= kInPlace) {
+						nextOff->MoveTo(m[1]);
+						nextOff->EvaluatePackage(true, false);
+					} else {
+						nextOff->EvaluatePackage(true, false);
+					}
+				} else {
+					Native::EvaluateSoon(nextID);
+				}
+			} else {
+				Native::EvaluateSoon(nextID);
+			}
+			logger::info("Officiant changed to {} during stage {}", RefLabel(nextOff), static_cast<int>(stage_));
 		}
-		officiant_ = a->GetFormID();
+
 		RefreshStatus();
-		Notify(fmt::format("{} will lead the wedding.", a->GetDisplayFullName()));
+		Notify(fmt::format("{} will lead the wedding.", nextOff->GetDisplayFullName()));
 	}
 
 	void Courtship::SummonMaramal()
@@ -1652,7 +1759,7 @@ namespace MM
 		helpSitterState_.clear();
 		sitterClock_ = 0.0f;
 		ceremonySpouse_ = 0;
-		const bool wasNotified = readyNotified_;
+		const bool wasNotified = readyNotified_ || stage_ == Stage::kCeremony;
 		stage_ = Stage::kArranged;
 		waited_ = 0.0f;
 		altarWait_ = 0.0f;

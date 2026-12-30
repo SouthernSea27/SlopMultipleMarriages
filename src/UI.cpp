@@ -749,6 +749,36 @@ namespace MM::UI
 			}
 		}
 
+		void DrawOfficiantRow(const CourtshipStatus& st, const CrosshairSnapshot& snap)
+		{
+			// Officiant dropdown: Maramal, crosshair target (if valid), current custom officiant (if someone else)
+			struct OffChoice
+			{
+				RE::FormID  id;
+				std::string label;
+			};
+			std::vector<OffChoice> offChoices;
+			offChoices.push_back({ 0, "Maramal" });
+			int currentOff = 0;
+
+			if (st.officiantIsCustom && st.officiantID != 0) {
+				currentOff = static_cast<int>(offChoices.size());
+				offChoices.push_back({ st.officiantID, st.officiant });
+			}
+			if (snap.formID != 0 && snap.formID != st.officiantID && snap.formID != st.fianceID) {
+				offChoices.push_back({ snap.formID, fmt::format("{} (crosshair)", snap.name) });
+			}
+
+			std::vector<const char*> offLabels;
+			for (const auto& o : offChoices) offLabels.push_back(o.label.c_str());
+			ui::Row("Officiant");
+			if (Combo("##officiant", &currentOff, offLabels.data(), static_cast<int>(offLabels.size()), -1)) {
+				const RE::FormID chosenID = offChoices[static_cast<std::size_t>(currentOff)].id;
+				Task([chosenID]() { Courtship::Get().SetOfficiant(chosenID); });
+			}
+			ui::Tip("Close this menu, look at an NPC with your crosshair, and reopen to pick them here. Non-Maramal officiants use their voice if available or silent subtitles.");
+		}
+
 		void DrawPlanner(ViewState& a_state, const CourtshipStatus& st, const CrosshairSnapshot& snap)
 		{
 			using S = Courtship::Stage;
@@ -780,32 +810,7 @@ namespace MM::UI
 					ui::Tip("Remove this saved custom venue.");
 				}
 
-				// Officiant dropdown: Maramal, crosshair target (if valid), current custom officiant (if someone else)
-				struct OffChoice
-				{
-					RE::FormID  id;
-					std::string label;
-				};
-				std::vector<OffChoice> offChoices;
-				offChoices.push_back({ 0, "Maramal" });
-				int currentOff = 0;
-
-				if (st.officiantIsCustom && st.officiantID != 0) {
-					currentOff = static_cast<int>(offChoices.size());
-					offChoices.push_back({ st.officiantID, st.officiant });
-				}
-				if (snap.formID != 0 && snap.formID != st.officiantID && snap.formID != st.fianceID) {
-					offChoices.push_back({ snap.formID, fmt::format("{} (crosshair)", snap.name) });
-				}
-
-				std::vector<const char*> offLabels;
-				for (const auto& o : offChoices) offLabels.push_back(o.label.c_str());
-				ui::Row("Officiant");
-				if (Combo("##officiant", &currentOff, offLabels.data(), static_cast<int>(offLabels.size()), -1)) {
-					const RE::FormID chosenID = offChoices[static_cast<std::size_t>(currentOff)].id;
-					Task([chosenID]() { Courtship::Get().SetOfficiant(chosenID); });
-				}
-				ui::Tip("Close this menu, look at an NPC with your crosshair, and reopen to pick them here. Non-Maramal officiants use their voice if available or silent subtitles.");
+				DrawOfficiantRow(st, snap);
 
 				DrawGuestsRow(a_state, st);
 
@@ -835,8 +840,12 @@ namespace MM::UI
 				Spacing();
 				ui::Row("Venue");
 				TextWrapped("%s", st.venue.c_str());
-				ui::Row("Officiant");
-				TextWrapped("%s", st.officiant.c_str());
+				if (stage == S::kArranged || stage == S::kGathering) {
+					DrawOfficiantRow(st, snap);
+				} else {
+					ui::Row("Officiant");
+					TextWrapped("%s", st.officiant.c_str());
+				}
 				DrawGuestsRow(a_state, st);
 				Spacing();
 				if (Button("Call off...")) {
