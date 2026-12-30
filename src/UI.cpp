@@ -569,11 +569,13 @@ namespace MM::UI
 				switch (d.state) {
 				case DivorceDebt::State::kPendingCourier: {
 					const float hrs = std::max(0.0f, (d.triggerDay - now) * 24.0f);
-					status = fmt::format("Courier arriving in ~{:.0f} h", hrs);
+					status = hrs > 0.5f
+						? fmt::format("Temple messenger due in ~{:.0f} h", hrs)
+						: std::string("Temple messenger seeking you in town");
 					break;
 				}
 				case DivorceDebt::State::kCourierSent:
-					status = "Courier on the way with notice";
+					status = "Temple messenger on the way";
 					col = kYellow;
 					break;
 				case DivorceDebt::State::kGracePeriod: {
@@ -705,6 +707,17 @@ namespace MM::UI
 		// ---- Wedding tab --------------------------------------------------
 		void DrawNextStep(const CourtshipStatus& st)
 		{
+			if (Divorce::Get().HasOpenDebt()) {
+				const auto debts = Divorce::Get().Snapshot();
+				if (!debts.empty()) {
+					TextColored(kYellow, "Settle your annulment with %s (%d gold) before marrying again.",
+						debts.front().name.c_str(), debts.front().amount);
+					if (!st.vanillaUsed && st.vanillaAvailable) {
+						ui::HelpText("Note: the vanilla courtship quest is still active with no spouse left, so vanilla proposal dialogue is not controlled by this mod.");
+					}
+					return;
+				}
+			}
 			if (!st.vanillaUsed && st.vanillaAvailable) {
 				TextColored(kGreen, "Your next marriage is the normal vanilla one (Amulet of Mara, Maramal, the Temple of Mara).");
 			} else if (!st.vanillaUsed && !st.vanillaAvailable && st.spouseCount == 0 && st.fiance.empty()) {

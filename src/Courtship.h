@@ -71,6 +71,7 @@ namespace MM
 		void SetOfficiant(RE::FormID a_ref);
 		void ForgetVenue(int a_index);                         // 1.. (the temple can't be removed)
 		void PreviewVenue(int a_index);                        // toggle 20s glowing preview orbs at the venue
+		void RefreshGlobals();                                 // re-sync courtship globals (e.g. after divorce debt changes)
 
 		// any thread
 		[[nodiscard]] RE::Actor*      Fiance() const;
@@ -106,6 +107,9 @@ namespace MM
 		void CleanupGroundMarkers(bool a_defer = false, std::vector<RE::FormID> a_reevalAfter = {});
 		void DeleteGroundMarkersNow(const std::vector<RE::FormID>& a_ids);
 		void RetryPendingGroundCleanup();
+		void DisablePrayerMarkersNear(const std::array<RE::TESObjectREFR*, 6>& a_m);
+		void RestorePrayerMarkers();
+		void RetryPendingPrayerRestore();
 		void SpreadJammedGuests(const std::array<RE::TESObjectREFR*, 6>& a_m);
 		void HelpUnseatedSitters(const std::array<RE::TESObjectREFR*, 6>& a_m);
 		void LogUnseatedSitters(const std::array<RE::TESObjectREFR*, 6>& a_m, const char* a_phase) const;
@@ -134,6 +138,8 @@ namespace MM
 		std::vector<RE::FormID> groundMarkers_;                // temporary SitCrossLeggedMarker refs for overflow guests
 		std::vector<RE::FormID> deferredMarkers_;              // markers waiting for the deferred delete timer (still saved!)
 		std::vector<RE::FormID> pendingCleanupMarkers_;        // markers that couldn't be looked up yet (retried on load/tick)
+		std::vector<RE::FormID> disabledPrayerMarkers_;        // prayer furniture temporarily disabled during gathering/ceremony
+		std::vector<RE::FormID> pendingRestorePrayerMarkers_;  // prayer furniture that couldn't be looked up yet on restore
 
 		// runtime
 		float                   waited_{ 0.0f };

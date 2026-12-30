@@ -26,6 +26,7 @@ namespace DialogueMap
 		FIN_WedSpouseHouse,
 		FIN_WedWhiterun,
 		FIN_WedWindhelm,
+		MessengerGreet,
 		PayAnnulment,
 		RM_CourtIntro,
 		RM_CourtNo,
@@ -68,6 +69,7 @@ namespace DialogueMap
 		"FIN_WedSpouseHouse",
 		"FIN_WedWhiterun",
 		"FIN_WedWindhelm",
+		"MessengerGreet",
 		"PayAnnulment",
 		"RM_CourtIntro",
 		"RM_CourtNo",
@@ -131,6 +133,7 @@ namespace DialogueMap
 		{ 0x853, Topic::FIN_DivorceYes },
 		{ 0x855, Topic::FIN_DivorceNo },
 		{ 0x857, Topic::PayAnnulment },
+		{ 0x864, Topic::MessengerGreet },
 	};
 	inline constexpr Entry kInfos[] = {
 		{ 0xA00, Topic::RM_Hello },
@@ -377,5 +380,6 @@ namespace DialogueMap
 		{ 0x854, Topic::FIN_DivorceYes },
 		{ 0x856, Topic::FIN_DivorceNo },
 		{ 0x859, Topic::PayAnnulment },
+		{ 0x866, Topic::MessengerGreet },
 	};
 }

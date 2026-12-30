@@ -35,6 +35,7 @@ namespace MM
 		void OnDivorced(RE::Actor* a_actor, const std::string& a_name);  // called from Spouses::Divorce
 		void OnRemarried(RE::FormID a_ref);                              // called when remarrying someone with an open debt
 		void OnCourierNoteReceived();                                    // called when player receives SMMAnnulmentNote
+		void OnMessengerGreeted(RE::Actor* a_speaker);                   // called when Temple of Mara messenger greets player
 		void OnActorDeath(RE::Actor* a_victim, RE::Actor* a_killer);     // called from DeathSink
 		bool PayDebt(RE::FormID a_spouse, bool a_viaMaramal = false);
 		void OpenMaramalSettlement();
@@ -44,6 +45,7 @@ namespace MM
 		// any thread
 		[[nodiscard]] bool                     IsBlockedExSpouse(RE::FormID a_ref) const;
 		[[nodiscard]] bool                     HasDebtFor(RE::FormID a_ref) const;
+		[[nodiscard]] bool                     HasOpenDebt() const;
 		[[nodiscard]] std::int32_t             EstimatedPenalty() const;
 		[[nodiscard]] std::vector<DivorceDebt> Snapshot() const;
 
@@ -63,6 +65,18 @@ namespace MM
 		void ApplyExSpouseLockout(RE::FormID a_ref, bool a_notifySff = false);
 		void SpawnWildernessThugs(const DivorceDebt& a_d);
 		[[nodiscard]] bool IsWildernessSafeForThugs(RE::PlayerCharacter* a_player) const;
+		[[nodiscard]] bool IsSettlementOutdoorsSafe(RE::PlayerCharacter* a_player) const;
+		void MigrateLegacyCourierChest();
+		bool SpawnMessenger(DivorceDebt& a_d);
+		void TickMessenger(RE::PlayerCharacter* a_player);
+		void CleanupMessenger();
+
+		enum class MessengerPhase : std::int32_t
+		{
+			kIdle = 0,
+			kApproaching = 1,
+			kLeaving = 2,
+		};
 
 		mutable std::recursive_mutex       lock_;
 		std::vector<DivorceDebt>           debts_;
@@ -72,5 +86,10 @@ namespace MM
 		float                              pausedAtDay_{ -1.0f };
 		int                                sffRemindTicks_{ 0 };
 		bool                               popupOpen_{ false };
+		MessengerPhase                     messengerPhase_{ MessengerPhase::kIdle };
+		RE::FormID                         messengerRef_{ 0 };
+		RE::FormID                         leaveMarkerRef_{ 0 };
+		RE::FormID                         messengerSpouse_{ 0 };
+		float                              messengerElapsed_{ 0.0f };
 	};
 }

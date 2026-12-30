@@ -285,7 +285,7 @@ namespace MM::Guests
 		cell->ForEachReference([&](RE::TESObjectREFR* r) {
 			auto* base = r ? r->GetBaseObject() : nullptr;
 			if (!base || base->GetFormType() != RE::FormType::Furniture || r->IsDisabled()) return RE::BSContainer::ForEachResult::kContinue;
-			if (base->GetFormID() == V::SitCrossLeggedMarker) return RE::BSContainer::ForEachResult::kContinue;
+			if (base->GetFormID() == V::SitCrossLeggedMarker || Forms::IsPrayerMarker(base->GetFormID())) return RE::BSContainer::ForEachResult::kContinue;
 			if (r->GetFormID() == kDinyaSeat || r->GetFormID() == kBriehlSeat) return RE::BSContainer::ForEachResult::kContinue;
 			auto* root = r->Get3D();
 			auto* node = root ? root->GetExtraData<RE::BSFurnitureMarkerNode>("FRN") : nullptr;
@@ -310,7 +310,7 @@ namespace MM::Guests
 		cell->ForEachReference([&](RE::TESObjectREFR* r) {
 			auto* base = r ? r->GetBaseObject() : nullptr;
 			if (!base || base->GetFormType() != RE::FormType::Furniture || r->IsDisabled()) return RE::BSContainer::ForEachResult::kContinue;
-			if (base->GetFormID() == V::SitCrossLeggedMarker) return RE::BSContainer::ForEachResult::kContinue;
+			if (base->GetFormID() == V::SitCrossLeggedMarker || Forms::IsPrayerMarker(base->GetFormID())) return RE::BSContainer::ForEachResult::kContinue;
 			if (r->GetPosition().GetDistance(c) > a_radius) return RE::BSContainer::ForEachResult::kContinue;
 			auto* root = r->Get3D();
 			auto* node = root ? root->GetExtraData<RE::BSFurnitureMarkerNode>("FRN") : nullptr;
@@ -383,7 +383,7 @@ namespace MM::Guests
 		cell->ForEachReference([&](RE::TESObjectREFR* r) {
 			auto* base = r ? r->GetBaseObject() : nullptr;
 			if (!base || base->GetFormType() != RE::FormType::Furniture || r->IsDisabled()) return RE::BSContainer::ForEachResult::kContinue;
-			if (base->GetFormID() == V::SitCrossLeggedMarker) return RE::BSContainer::ForEachResult::kContinue;
+			if (base->GetFormID() == V::SitCrossLeggedMarker || Forms::IsPrayerMarker(base->GetFormID())) return RE::BSContainer::ForEachResult::kContinue;
 			if (isTemple && (r->GetFormID() == kDinyaSeat || r->GetFormID() == kBriehlSeat)) return RE::BSContainer::ForEachResult::kContinue;
 			auto* root = r->Get3D();
 			auto* node = root ? root->GetExtraData<RE::BSFurnitureMarkerNode>("FRN") : nullptr;

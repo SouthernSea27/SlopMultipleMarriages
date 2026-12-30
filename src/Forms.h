@@ -40,6 +40,10 @@ namespace MM::Forms
 		inline constexpr RE::FormID VenuePower = 0x831;
 		inline constexpr RE::FormID AnnulmentNote = 0x832;
 		inline constexpr RE::FormID ThugContract = 0x833;
+		inline constexpr RE::FormID MessengerNPC = 0x860;
+		inline constexpr RE::FormID MessengerQuest = 0x861;
+		inline constexpr RE::FormID MessengerForceGreetPkg = 0x862;
+		inline constexpr RE::FormID MessengerLeavePkg = 0x863;
 	}
 
 	// SMMWed alias IDs (see tools/gen_esp.py)
@@ -71,6 +75,11 @@ namespace MM::Forms
 		inline constexpr RE::FormID BondOfMatrimony = 0x000C5809;  // MarriageBondofMatrimony
 		inline constexpr RE::FormID FoodMarriageMeal = 0x000CD614;
 		inline constexpr RE::FormID SitCrossLeggedMarker = 0x000C4EFD;  // SitCrossLeggedMarker (FURN)
+		inline constexpr RE::FormID PrayCrouchedMarker = 0x000F11E9;
+		inline constexpr RE::FormID PrayCrouchedSandboxMarker = 0x000F9AA2;
+		inline constexpr RE::FormID BlessingKneelMarker = 0x000F11F1;
+		inline constexpr RE::FormID BlessingKneelSandboxMarker = 0x000F9AA1;
+		inline constexpr RE::FormID KneelingMarker = 0x000E8E4E;
 		inline constexpr RE::FormID PreviewOfficiantOrb = 0x00072759;   // LightSpellLightStatic (LIGH, glowing Magelight orb)
 		inline constexpr RE::FormID PreviewCoupleOrb = 0x0002EB11;      // FXGlowFillRoundBrt (STAT)
 		inline constexpr RE::FormID PreviewSeatOrb = 0x0002EB0E;        // FXGlowFillRoundMid (STAT)
@@ -224,6 +233,10 @@ namespace MM::Forms
 		RE::SpellItem*  venuePower{ nullptr };
 		RE::TESBoundObject* annulmentNote{ nullptr };
 		RE::TESBoundObject* thugContract{ nullptr };
+		RE::TESNPC*     messengerNPC{ nullptr };
+		RE::TESQuest*   messengerQuest{ nullptr };
+		RE::TESPackage* messengerForceGreetPkg{ nullptr };
+		RE::TESPackage* messengerLeavePkg{ nullptr };
 		RE::FormID      fileBase{ 0 };     // full FormID of local 0x000 (ESL prefix)
 
 		// Skyrim.esm
@@ -283,4 +296,13 @@ namespace MM::Forms
 
 	// Every distinct package Slop Multiple Marriages may apply as an override (for clean removal).
 	std::vector<RE::TESPackage*> AllHomePackages();
+
+	inline bool IsPrayerMarker(RE::FormID a_baseID)
+	{
+		return a_baseID == Vanilla::PrayCrouchedMarker ||
+		       a_baseID == Vanilla::PrayCrouchedSandboxMarker ||
+		       a_baseID == Vanilla::BlessingKneelMarker ||
+		       a_baseID == Vanilla::BlessingKneelSandboxMarker ||
+		       a_baseID == Vanilla::KneelingMarker;
+	}
 }

@@ -46,6 +46,9 @@ ID = dict(
     DIAL_DivorceYes=L(0x853), INFO_DivorceYes=L(0x854),
     DIAL_DivorceNo=L(0x855), INFO_DivorceNo=L(0x856),
     DIAL_PayAnnulment=L(0x857), DLBR_PayAnnulment=L(0x858), INFO_PayAnnulment=L(0x859),
+    NPC_Messenger=L(0x860), QUST_Messenger=L(0x861),
+    PACK_MessengerFG=L(0x862), PACK_MessengerLeave=L(0x863),
+    DIAL_MessengerGreet=L(0x864), DLBR_Messenger=L(0x865), INFO_MessengerGreet=L(0x866),
 )
 BRANCH_BASE, TOPIC_BASE, INFO_BASE = 0x900, 0x940, 0xA00
 REMARRY_TIERS = 10
@@ -63,6 +66,10 @@ Q_RM, Q_WED, Q_FIN = 0x00074793, 0x0007404E, 0x00021382
 V_SCENE = 0x00074791
 MARAMAL_BLESSING = 0x00041F7D        # "Blessings of Mara upon you!" (voiced, Maramal)
 TEMPLE_CELL = 0x00016BD7
+WICOURIER_NPC = 0x00039FB7           # WICourier (template for Temple of Mara Messenger)
+RACE_NORD = 0x00013746
+CLASS_CITIZEN = 0x00013176
+VOICE_MALE_EVEN_TONED = 0x00013AD2
 
 F_GetDistance, F_GetItemCount, F_GetQuestRunning, F_GetStage, F_GetStageDone = 1, 47, 56, 58, 59
 F_GetInCell, F_GetInFaction, F_GetIsID, F_GetGlobalValue = 67, 71, 72, 74
@@ -98,6 +105,7 @@ TOPIC_EDID = {
     "FIN_MoveSpouseHouse": "SMMSpMoveOwn", "FIN_Cooking": "SMMSpCook", "FIN_Store": "SMMSpStore",
     "Remarry": "SMMRemarry", "FIN_Divorce": "SMMSpDivorce", "FIN_DivorceYes": "SMMSpDivYes",
     "FIN_DivorceNo": "SMMSpDivNo", "PayAnnulment": "SMMPayAnnul",
+    "MessengerGreet": "SMMMsgGreet",
 }
 
 
@@ -411,6 +419,26 @@ def build_dialogue(vm, voice_rows, info_map, topic_map):
         sub("EDID", zstr("SMMBranchPayAnnul")), sub("QNAM", u32(ID["QUST_Court"])), sub("TNAM", u32(0)),
         sub("DNAM", u32(1)), sub("SNAM", u32(ID["DIAL_PayAnnulment"]))]))
 
+    # Temple of Mara Messenger forcegreet line (paired with a silent .wav voice file so it never flashes past)
+    msg_conds = [
+        ctda(F_GetIsID, ID["NPC_Messenger"], EQ, 1.0),
+        ctda(F_GetStage, ID["QUST_Messenger"], EQ, 0.0),
+        glob_c("GLOB_Enabled", EQ, 1.0),
+    ]
+    dial_items.append(Record("DIAL", ID["DIAL_MessengerGreet"], [
+        sub("EDID", zstr(TOPIC_EDID["MessengerGreet"])), sub("FULL", zstr("Temple of Mara Notice")),
+        sub("PNAM", bytes.fromhex(bl["pnam"])), sub("BNAM", u32(ID["DLBR_Messenger"])), sub("QNAM", u32(ID["QUST_Messenger"])),
+        sub("DATA", bytes.fromhex("00000000")), sub("SNAM", b"CUST"), sub("TIFC", u32(1))]))
+    dial_items.append(Group(ID["DIAL_MessengerGreet"], 7, [
+        simple_info(ID["INFO_MessengerGreet"],
+                    "Blessings of Mara. I have an official notice of marital annulment from the Temple of Mara.",
+                    msg_conds, enam=0x0001)]))
+    info_map.append((ID["INFO_MessengerGreet"] & 0xFFF, "MessengerGreet"))
+    topic_map.append((ID["DIAL_MessengerGreet"] & 0xFFF, "MessengerGreet"))
+    dlbr.append(Record("DLBR", ID["DLBR_Messenger"], [
+        sub("EDID", zstr("SMMBranchMsg")), sub("QNAM", u32(ID["QUST_Messenger"])), sub("TNAM", u32(0)),
+        sub("DNAM", u32(1)), sub("SNAM", u32(ID["DIAL_MessengerGreet"]))]))
+
     assert next_info[0] <= 0xF00, "too many INFOs"
     return dial_items, dlbr, topic_ids
 
@@ -421,7 +449,8 @@ PKDT_SPEED_RUN = 2                   # RE::PACKAGE_DATA::PreferredSpeed::kRun
 
 
 def make_package(vm, name, edid, pldt=None, stage_conds=False, quest=True, topic=None, calm_sandbox=False,
-                 keep_married_end=False, forcegreet_radius=None, lock_interrupts=False, preferred_speed=None):
+                 keep_married_end=False, forcegreet_radius=None, lock_interrupts=False, preferred_speed=None,
+                 custom_quest=None, custom_conds=None):
     pairs = subs_of(vm["packages"][name])
     unams = [b[0] for st, b in pairs if st == "UNAM" and len(b) == 1]
     calm_overrides = {
@@ -453,6 +482,8 @@ def make_package(vm, name, edid, pldt=None, stage_conds=False, quest=True, topic
             out.append((st, bytes(pk)))
             continue
         if st == "CTDA":
+            if custom_conds is not None:
+                continue
             c = bytearray(b)
             if struct.unpack_from("<I", c, CTDA_P1)[0] == Q_WED:
                 struct.pack_into("<I", c, CTDA_P1, ID["QUST_Wed"])
@@ -497,11 +528,17 @@ def make_package(vm, name, edid, pldt=None, stage_conds=False, quest=True, topic
         assert 0x07 in patched_unams and 0x1D in patched_unams, f"calm_sandbox failed on {edid}: {patched_unams}"
     if forcegreet_radius is not None:
         assert fg_patched, f"forcegreet_radius failed to patch PLDT on {edid}"
+    if custom_conds is not None:
+        ins = next(i for i, (st, _) in enumerate(out) if st == "PKCU")
+        out[ins:ins] = [("CTDA", cb) for cb in custom_conds]
     if stage_conds:
         ins = next(i for i, (st, _) in enumerate(out) if st == "PKCU")
         out[ins:ins] = [("CTDA", ctda(F_GetStage, ID["QUST_Wed"], GE, float(ST_ARRANGED))),
                         ("CTDA", ctda(F_GetStage, ID["QUST_Wed"], LT, float(ST_DONE)))]
-    if quest:
+    if custom_quest is not None:
+        ins = next(i for i, (st, _) in enumerate(out) if st == "PKCU")
+        out.insert(ins, ("QNAM", u32(custom_quest)))
+    elif quest:
         ins = next(i for i, (st, _) in enumerate(out) if st == "PKCU")
         out.insert(ins, ("QNAM", u32(ID["QUST_Wed"])))
     return [sub("EDID", zstr(edid))] + pack_subs(out)
@@ -525,6 +562,13 @@ def build_packages(vm, topic_ids):
         Record("PACK", ID["PACK_GuestStandA"], make_package(vm, "Sandbox", "SMMGuestStandA", (ALIAS_LOC, A_SIDE_A, 180), stage_conds=True, calm_sandbox=True, lock_interrupts=True)),
         Record("PACK", ID["PACK_GuestStandB"], make_package(vm, "Sandbox", "SMMGuestStandB", (ALIAS_LOC, A_SIDE_B, 180), stage_conds=True, calm_sandbox=True, lock_interrupts=True)),
         Record("PACK", ID["PACK_FollowerWait"], make_package(vm, "Sandbox", "SMMFollowerWait", (NEAR_SELF, 0, 120), stage_conds=True, calm_sandbox=True, lock_interrupts=True)),
+        Record("PACK", ID["PACK_MessengerFG"], make_package(
+            vm, "ForceGreet", "SMMMessengerFG", None, quest=False, topic=ID["DIAL_MessengerGreet"],
+            forcegreet_radius=2200, lock_interrupts=True, preferred_speed=PKDT_SPEED_RUN,
+            custom_quest=ID["QUST_Messenger"], custom_conds=[ctda(F_GetStage, ID["QUST_Messenger"], EQ, 0.0)])),
+        Record("PACK", ID["PACK_MessengerLeave"], make_package(
+            vm, "LoverTravel", "SMMMessengerLeave", (ALIAS_LOC, 1, 0), quest=False, lock_interrupts=True,
+            custom_quest=ID["QUST_Messenger"], custom_conds=[ctda(F_GetStage, ID["QUST_Messenger"], EQ, 10.0)])),
         # spouses' "stay where they are" home (unchanged from 1.x)
         Record("PACK", ID["PACK_StayHere"], [sub("EDID", zstr("SMM_SandboxHere"))] + pack_subs(subs_of(vm["packages"]["Sandbox"]))),
     ]
@@ -603,7 +647,35 @@ def build_quests():
         w += alias(GUEST_FIRST + i, "Guest%02d" % (i + 1), OPT, [sub("ALPC", u32(pk)), sub("ALPC", u32(stand))])
     for i in range(FOLLOWER_WAIT_COUNT):
         w += alias(FOLLOWER_WAIT_FIRST + i, "FollowerWait%02d" % (i + 1), OPT, [sub("ALPC", u32(ID["PACK_FollowerWait"]))])
-    return [court, Record("QUST", ID["QUST_Wed"], w)]
+
+    # Small dedicated quest for the Temple of Mara annulment messenger
+    mq = [sub("EDID", zstr("SMMMsgQ")), sub("FULL", zstr("Temple of Mara Messenger")),
+          sub("DNAM", struct.pack("<HBBII", 0x0008, 70, 0, 0, 0)), sub("NEXT")]
+    for st in (0, 10, 20):
+        mq += [sub("INDX", struct.pack("<HBB", st, 0, 0)), sub("QSDT", b"\x00")]
+    mq += [sub("ANAM", u32(2))]
+    mq += alias(0, "Messenger", OPT, [sub("ALPC", u32(ID["PACK_MessengerFG"])), sub("ALPC", u32(ID["PACK_MessengerLeave"]))])
+    mq += alias(1, "LeaveMarker", OPT)
+    return [court, Record("QUST", ID["QUST_Wed"], w), Record("QUST", ID["QUST_Messenger"], mq)]
+
+
+def build_messenger_npc():
+    # Template from WICourier (0x39FB7): inherit Traits, Stats, SpellList, AIData, Inventory, AttackData, Keywords
+    # (0x191B), keeping our own FULL name, no vanilla packages, and no vanilla script.
+    acbs = struct.pack("<IhhHHHHhHhH", 0x00000012, 0, 0, 10, 0, 0, 100, 0, 0x191B, 0, 0)
+    return Record("NPC_", ID["NPC_Messenger"], [
+        sub("EDID", zstr("SMMMessenger")),
+        sub("OBND", b"\x00" * 12),
+        sub("ACBS", acbs),
+        sub("TPLT", u32(WICOURIER_NPC)),
+        sub("RNAM", u32(RACE_NORD)),
+        sub("CNAM", u32(CLASS_CITIZEN)),
+        sub("VTCK", u32(VOICE_MALE_EVEN_TONED)),
+        sub("FULL", zstr("Temple of Mara Messenger")),
+        sub("SHRT", zstr("Messenger")),
+        sub("NAM6", f32(1.0)),
+        sub("NAM7", f32(50.0)),
+    ])
 
 
 def build_power(vm):
@@ -669,7 +741,7 @@ def build(vm):
              fact("FACT_Guest", "SMM_GuestFaction", "Slop Multiple Marriages Wedding Guest"),
              fact("FACT_VanillaSpouse", "SMM_VanillaSpouseFaction", "Slop Multiple Marriages Vanilla Spouse")]
     groups = [Group("GLOB", 0, globs), Group("FACT", 0, facts), Group("BOOK", 0, books), Group("MGEF", 0, [mgef]), Group("SPEL", 0, [spel]),
-              Group("PACK", 0, packs), Group("QUST", 0, build_quests()), Group("DIAL", 0, dial), Group("DLBR", 0, dlbr),
+              Group("NPC_", 0, [build_messenger_npc()]), Group("PACK", 0, packs), Group("QUST", 0, build_quests()), Group("DIAL", 0, dial), Group("DLBR", 0, dlbr),
               Group("SCEN", 0, [scene])]
     return groups, info_map, topic_map, voice_rows
 

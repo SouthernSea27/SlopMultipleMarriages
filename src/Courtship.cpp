@@ -34,6 +34,32 @@ namespace MM
 
 		RE::Actor* Ref(RE::FormID a_id) { return a_id ? RE::TESForm::LookupByID<RE::Actor>(a_id) : nullptr; }
 
+		RE::TESObjectREFR* OccupiedFurniture(RE::Actor* a_actor)
+		{
+			if (!a_actor) return nullptr;
+			auto* proc = a_actor->GetActorRuntimeData().currentProcess;
+			auto* mh = proc ? proc->middleHigh : nullptr;
+			if (!mh || !mh->occupiedFurniture) return nullptr;
+			return mh->occupiedFurniture.get().get();
+		}
+
+		RE::FormID OccupiedFurnitureBaseID(RE::Actor* a_actor)
+		{
+			auto* furn = OccupiedFurniture(a_actor);
+			auto* base = furn ? furn->GetBaseObject() : nullptr;
+			return base ? base->GetFormID() : 0;
+		}
+
+		bool IsSeatedOnValidSeat(RE::Actor* a_actor)
+		{
+			if (!a_actor) return false;
+			auto* st = a_actor->AsActorState();
+			if (!st || st->GetSitSleepState() == RE::SIT_SLEEP_STATE::kNormal) return false;
+			const auto baseID = OccupiedFurnitureBaseID(a_actor);
+			if (baseID && Forms::IsPrayerMarker(baseID)) return false;
+			return true;
+		}
+
 		bool IsActiveFollower(RE::Actor* a_actor)
 		{
 			if (!a_actor || a_actor->IsPlayerRef()) return false;
@@ -442,6 +468,8 @@ namespace MM
 		RetryPendingOrbCleanup();
 		CleanupGroundMarkers(false);
 		RetryPendingGroundCleanup();
+		RestorePrayerMarkers();
+		RetryPendingPrayerRestore();
 		venueRealSeats_ = 0;
 		guestLastPos_.clear();
 		helpSitterState_.clear();
@@ -460,6 +488,12 @@ namespace MM
 
 	// ------------------------------------------------------------------ globals
 
+	void Courtship::RefreshGlobals()
+	{
+		std::scoped_lock l(lock_);
+		SyncGlobals();
+	}
+
 	void Courtship::SyncGlobals()
 	{
 		auto& f = Forms::Get();
@@ -475,9 +509,10 @@ namespace MM
 		const auto count = static_cast<int>(Spouses::Get().Count());
 		const bool busy = vanillaEngaged || fiance_ != 0;
 		const bool firstViaMod = modPath && count == 0;
+		const bool openDebt = Divorce::Get().HasOpenDebt();
 		SetGlobal(f.price, static_cast<float>(kPricePerSpouse * std::max(count, 1)));
-		SetGlobal(f.canRemarry, modPath && !busy && !permission_ && count >= 1 ? 1.0f : 0.0f);
-		SetGlobal(f.permission, (permission_ || firstViaMod) && !busy ? 1.0f : 0.0f);
+		SetGlobal(f.canRemarry, !openDebt && modPath && !busy && !permission_ && count >= 1 ? 1.0f : 0.0f);
+		SetGlobal(f.permission, !openDebt && (permission_ || firstViaMod) && !busy ? 1.0f : 0.0f);
 		static int lastMode = -1;
 		const int mode = vanillaAvailable ? 1 : 0;
 		if (mode != lastMode) {
@@ -546,6 +581,9 @@ namespace MM
 		case Topic::PayAnnulment:
 			Divorce::Get().OpenMaramalSettlement();
 			break;
+		case Topic::MessengerGreet:
+			Divorce::Get().OnMessengerGreeted(a_speaker);
+			break;
 		default:
 			if (std::string_view(key).starts_with("FIN_")) Spouses::Get().OnSpouseTopic(a_speaker, key);
 			break;
@@ -555,6 +593,11 @@ namespace MM
 	void Courtship::PayPermission()
 	{
 		std::scoped_lock l(lock_);
+		if (Divorce::Get().HasOpenDebt()) {
+			Notify("Settle your open marital annulment before buying a new wedding permission.");
+			SyncGlobals();
+			return;
+		}
 		auto& f = Forms::Get();
 		auto* player = RE::PlayerCharacter::GetSingleton();
 		if (!player || !f.gold || permission_) return;
@@ -799,8 +842,7 @@ namespace MM
 									for (auto id : sitters) {
 										if (id == oldID) continue;
 										if (auto* s = Ref(id); s && !s->IsDead() && !s->IsDisabled() && s->GetParentCell() == venueCell) {
-											auto* st = s->AsActorState();
-											if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal &&
+											if (IsSeatedOnValidSeat(s) &&
 												std::min(Dist(s, m[3]), Dist(s, m[4])) < kGuestArrived) {
 												usedSpots.push_back(s->GetPosition());
 											}
@@ -1267,6 +1309,88 @@ namespace MM
 		logger::info("Placed {} ground-sit marker(s) for overflow wedding guests (requested {})", groundMarkers_.size(), a_count);
 	}
 
+	void Courtship::DisablePrayerMarkersNear(const std::array<RE::TESObjectREFR*, 6>& a_m)
+	{
+		if (!disabledPrayerMarkers_.empty()) {
+			RestorePrayerMarkers();
+		}
+		auto* cell = a_m[0] ? a_m[0]->GetParentCell() : nullptr;
+		if (!cell || !cell->IsAttached() || !a_m[3] || !a_m[4]) return;
+		const auto posA = a_m[3]->GetPosition();
+		const auto posB = a_m[4]->GetPosition();
+		constexpr float kPrayerDisableRadius = kGuestSitRadius + 150.0f;
+		std::size_t disabledCount = 0;
+		cell->ForEachReference([&](RE::TESObjectREFR* r) {
+			if (!r || r->IsDisabled() || r->IsDeleted()) return RE::BSContainer::ForEachResult::kContinue;
+			auto* base = r->GetBaseObject();
+			if (!base || base->GetFormType() != RE::FormType::Furniture) return RE::BSContainer::ForEachResult::kContinue;
+			if (!Forms::IsPrayerMarker(base->GetFormID())) return RE::BSContainer::ForEachResult::kContinue;
+			const auto p = r->GetPosition();
+			if (std::min(p.GetDistance(posA), p.GetDistance(posB)) > kPrayerDisableRadius) return RE::BSContainer::ForEachResult::kContinue;
+			r->Disable();
+			const auto id = r->GetFormID();
+			if (std::ranges::find(disabledPrayerMarkers_, id) == disabledPrayerMarkers_.end()) {
+				disabledPrayerMarkers_.push_back(id);
+			}
+			++disabledCount;
+			return RE::BSContainer::ForEachResult::kContinue;
+		});
+		if (disabledCount > 0) {
+			logger::info("Temporarily disabled {} prayer marker(s) near wedding guest sides", disabledCount);
+		}
+	}
+
+	void Courtship::RestorePrayerMarkers()
+	{
+		if (disabledPrayerMarkers_.empty()) return;
+		std::size_t restored = 0;
+		std::size_t deferred = 0;
+		for (auto id : disabledPrayerMarkers_) {
+			auto* r = RE::TESForm::LookupByID<RE::TESObjectREFR>(id);
+			if (!r) {
+				if (std::ranges::find(pendingRestorePrayerMarkers_, id) == pendingRestorePrayerMarkers_.end()) {
+					pendingRestorePrayerMarkers_.push_back(id);
+				}
+				++deferred;
+				continue;
+			}
+			auto* base = r->GetBaseObject();
+			if (r->IsDeleted() || !base || !Forms::IsPrayerMarker(base->GetFormID())) continue;
+			if (r->IsDisabled()) {
+				r->Enable(false);
+				++restored;
+			}
+		}
+		disabledPrayerMarkers_.clear();
+		if (restored > 0 || deferred > 0) {
+			logger::info("Restored {} prayer marker(s) ({} deferred for retry)", restored, deferred);
+		}
+	}
+
+	void Courtship::RetryPendingPrayerRestore()
+	{
+		if (pendingRestorePrayerMarkers_.empty()) return;
+		std::vector<RE::FormID> remaining;
+		std::size_t restored = 0;
+		for (auto id : pendingRestorePrayerMarkers_) {
+			auto* r = RE::TESForm::LookupByID<RE::TESObjectREFR>(id);
+			if (!r) {
+				remaining.push_back(id);
+				continue;
+			}
+			auto* base = r->GetBaseObject();
+			if (r->IsDeleted() || !base || !Forms::IsPrayerMarker(base->GetFormID())) continue;
+			if (r->IsDisabled()) {
+				r->Enable(false);
+				++restored;
+			}
+		}
+		pendingRestorePrayerMarkers_ = std::move(remaining);
+		if (restored > 0) {
+			logger::info("Restored {} deferred prayer marker(s) ({} still pending)", restored, pendingRestorePrayerMarkers_.size());
+		}
+	}
+
 	std::vector<RE::FormID> Courtship::ActiveSitters() const
 	{
 		std::vector<RE::FormID> out = guests_;
@@ -1293,8 +1417,7 @@ namespace MM
 			if (!g || !g->Is3DLoaded() || g->IsDead()) continue;
 			if (std::min(Dist(g, a_m[3]), Dist(g, a_m[4])) >= kGuestArrived) continue;
 			arrived.push_back(g);
-			auto* st = g->AsActorState();
-			if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) {
+			if (IsSeatedOnValidSeat(g)) {
 				guestLastPos_.erase(id);
 				guestStuckTicks_.erase(id);
 				continue;
@@ -1361,8 +1484,7 @@ namespace MM
 		for (auto id : sitters) {
 			auto* g = Ref(id);
 			if (!g || !g->Is3DLoaded() || g->IsDead()) continue;
-			auto* st = g->AsActorState();
-			if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) {
+			if (IsSeatedOnValidSeat(g)) {
 				const auto pos = g->GetPosition();
 				const bool onFloor = std::ranges::any_of(groundPos, [&](const RE::NiPoint3& gp) {
 					return pos.GetDistance(gp) < 45.0f;
@@ -1382,8 +1504,7 @@ namespace MM
 			if (!g || !g->Is3DLoaded() || g->IsDead() || g->IsInCombat()) continue;
 			if (g == dialogueSpeaker) continue;
 			if (std::min(Dist(g, a_m[3]), Dist(g, a_m[4])) >= kGuestArrived) continue;
-			auto* st = g->AsActorState();
-			if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) continue;
+			if (IsSeatedOnValidSeat(g)) continue;
 
 			auto& hs = helpSitterState_[id];
 			if (hs.sitRemoved) continue;
@@ -1444,20 +1565,28 @@ namespace MM
 	void Courtship::LogUnseatedSitters(const std::array<RE::TESObjectREFR*, 6>& a_m, const char* a_phase) const
 	{
 		const auto sitters = ActiveSitters();
+		std::string seatedFurn;
 		for (auto id : sitters) {
 			auto* g = Ref(id);
 			if (!g || g->IsDead() || g->IsDisabled()) continue;
-			auto* st = g->AsActorState();
-			if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) continue;
+			const RE::FormID furnBase = OccupiedFurnitureBaseID(g);
+			if (IsSeatedOnValidSeat(g)) {
+				if (!seatedFurn.empty()) seatedFurn += ", ";
+				seatedFurn += fmt::format("{}={:08X}", g->GetDisplayFullName(), furnBase);
+				continue;
+			}
 			const float dist = std::min(Dist(g, a_m[3]), Dist(g, a_m[4]));
 			auto* pkg = g->GetCurrentPackage();
 			const RE::FormID pkgID = pkg ? pkg->GetFormID() : 0;
 			const auto* pkgFile = pkg ? pkg->GetFile(0) : nullptr;
 			const std::string_view pkgPlugin = pkgFile ? pkgFile->GetFilename() : "none"sv;
 			const bool isFollower = std::ranges::find(followerSteered_, id) != followerSteered_.end();
-			logger::info("Wedding [{}] unseated {}: {} dist={:.0f} pkg={:08X} ({}) seats={} floor={}",
-				a_phase, isFollower ? "follower" : "guest", RefLabel(g), dist, pkgID, pkgPlugin,
+			logger::info("Wedding [{}] unseated {}: {} dist={:.0f} pkg={:08X} ({}) furn={:08X} seats={} floor={}",
+				a_phase, isFollower ? "follower" : "guest", RefLabel(g), dist, pkgID, pkgPlugin, furnBase,
 				venueRealSeats_, groundMarkers_.size());
+		}
+		if (!seatedFurn.empty()) {
+			logger::info("Wedding [{}] seated furniture: {}", a_phase, seatedFurn);
 		}
 	}
 
@@ -1522,8 +1651,7 @@ namespace MM
 			for (std::size_t gi : readyGuestIdx) {
 				auto* g = Ref(guests_[gi]);
 				if (!g) continue;
-				auto* st = g->AsActorState();
-				const bool alreadySeatedHere = st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal &&
+				const bool alreadySeatedHere = IsSeatedOnValidSeat(g) &&
 					std::min(Dist(g, a_m[3]), Dist(g, a_m[4])) < kGuestArrived;
 				if (!alreadySeatedHere) {
 					auto* side = IsGuestSideA(gi) ? a_m[3] : a_m[4];
@@ -1686,6 +1814,7 @@ namespace MM
 			CleanupGroundMarkers(true, std::move(sittersToReeval));
 		}
 		if (haveVenue) {
+			DisablePrayerMarkersNear(m);
 			const auto sitters = ActiveSitters();
 			const auto optSeats = Guests::FindReachableFreeSeats(m[3], m[4], kGuestSitRadius, sitters, false);
 			const auto seatSpots = optSeats ? *optSeats : std::vector<Guests::SeatSpot>{};
@@ -1734,8 +1863,7 @@ namespace MM
 			if (auto* lover = Fiance(); lover && lover->GetParentCell() == venueCell) usedSpots.push_back(lover->GetPosition());
 			for (auto id : sitters) {
 				if (auto* s = Ref(id); s && !s->IsDead() && !s->IsDisabled()) {
-					auto* st = s->AsActorState();
-					if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal &&
+					if (IsSeatedOnValidSeat(s) &&
 						std::min(Dist(s, m[3]), Dist(s, m[4])) < kGuestArrived) {
 						usedSpots.push_back(s->GetPosition());
 					}
@@ -1753,8 +1881,7 @@ namespace MM
 					deferredPlace_.insert(id);
 					continue;
 				}
-				auto* st = g->AsActorState();
-				const bool alreadySeatedHere = st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal &&
+				const bool alreadySeatedHere = IsSeatedOnValidSeat(g) &&
 					std::min(Dist(g, m[3]), Dist(g, m[4])) < kGuestArrived;
 				// Dinya and Briehl have their own reserved seats in the Temple of Mara.
 				const bool templePriestInTemple = venue_ == 0 &&
@@ -1865,8 +1992,7 @@ namespace MM
 				for (auto id : ActiveSitters()) {
 					auto* g = Ref(id);
 					if (!g || !g->Is3DLoaded() || g->IsDead()) continue;
-					auto* st = g->AsActorState();
-					if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) continue;
+					if (IsSeatedOnValidSeat(g)) continue;
 					const float minAltar = std::min({ Dist(g, m[0]), Dist(g, m[1]), Dist(g, m[2]), Dist(g, m[5]) });
 					if (minAltar >= 120.0f) continue;
 					auto* side = Dist(g, m[3]) <= Dist(g, m[4]) ? m[3] : m[4];
@@ -1894,8 +2020,7 @@ namespace MM
 			if (!g || g->IsDead() || !m[3] || !m[4] || std::min(Dist(g, m[3]), Dist(g, m[4])) >= kGuestArrived) {
 				++missingCount;
 			} else {
-				auto* st = g->AsActorState();
-				if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) ++sittingCount;
+				if (IsSeatedOnValidSeat(g)) ++sittingCount;
 				else ++standingCount;
 			}
 		}
@@ -1910,6 +2035,7 @@ namespace MM
 		QuestStage(Forms::Stage::Arranged);
 		ReleaseFollowerBehavior();
 		ReleaseGuestPackages();
+		RestorePrayerMarkers();
 		if (auto* off = Officiant(); off && Spouses::Get().IsSpouse(off->GetFormID())) {
 			strippedHomeSpouses_.insert(off->GetFormID());
 		}
@@ -2303,6 +2429,7 @@ namespace MM
 		const auto guestIds = guests_;
 		ReleaseFollowerBehavior();
 		ReleaseGuestPackages();
+		RestorePrayerMarkers();
 		if (auto* off = Officiant(); off && Spouses::Get().IsSpouse(off->GetFormID())) {
 			strippedHomeSpouses_.insert(off->GetFormID());
 		}
@@ -2364,6 +2491,7 @@ namespace MM
 			ReleaseFollowerBehavior();
 			ReleaseGuestPackages();
 			ReleaseGuests();
+			RestorePrayerMarkers();
 			CleanupGroundMarkers(true, guestIds);
 			guestLastPos_.clear();
 			guestStuckTicks_.clear();
@@ -2401,6 +2529,7 @@ namespace MM
 		for (auto id : guests_) Native::EvaluateSoon(id);
 		ReleaseFollowerBehavior();
 		ReleaseGuestPackages();
+		RestorePrayerMarkers();
 		if (auto* off = Officiant(); off && Spouses::Get().IsSpouse(off->GetFormID())) {
 			strippedHomeSpouses_.insert(off->GetFormID());
 		}
@@ -2446,6 +2575,7 @@ namespace MM
 		SyncGlobals();
 		RetryPendingGroundCleanup();
 		RetryPendingOrbCleanup();
+		RetryPendingPrayerRestore();
 		if (!previewOrbs_.empty()) {
 			previewTimer_ -= 1.0f;
 			bool leftPreview = !player;
@@ -2559,8 +2689,7 @@ namespace MM
 					if (groundMarkers_.size() > before) {
 						for (auto id : sitters) {
 							if (auto* g = Ref(id); g && g->Is3DLoaded()) {
-								auto* st = g->AsActorState();
-								if (!st || st->GetSitSleepState() == RE::SIT_SLEEP_STATE::kNormal) {
+								if (!IsSeatedOnValidSeat(g)) {
 									g->EvaluatePackage(true, false);
 								}
 							}
@@ -2591,8 +2720,7 @@ namespace MM
 							if (!g || g->IsDead() || !g->Is3DLoaded()) continue;
 							if (std::min(Dist(g, m[3]), Dist(g, m[4])) >= kGuestArrived) continue;
 							++arrivedSitters;
-							auto* st = g->AsActorState();
-							if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) ++seatedSitters;
+							if (IsSeatedOnValidSeat(g)) ++seatedSitters;
 						}
 						const bool guestsSettled = arrivedSitters == 0 ||
 							(seatedSitters * 4 >= arrivedSitters * 3) ||
@@ -3179,6 +3307,10 @@ namespace MM
 		a_intfc->WriteRecordData(static_cast<std::uint32_t>(totalOrbs));
 		for (auto id : previewOrbs_) a_intfc->WriteRecordData(id);
 		for (auto id : pendingCleanupOrbs_) a_intfc->WriteRecordData(id);
+		const auto totalPrayer = disabledPrayerMarkers_.size() + pendingRestorePrayerMarkers_.size();
+		a_intfc->WriteRecordData(static_cast<std::uint32_t>(totalPrayer));
+		for (auto id : disabledPrayerMarkers_) a_intfc->WriteRecordData(id);
+		for (auto id : pendingRestorePrayerMarkers_) a_intfc->WriteRecordData(id);
 	}
 
 	void Courtship::Load(SKSE::SerializationInterface* a_intfc, std::uint32_t a_version)
@@ -3199,7 +3331,7 @@ namespace MM
 			stage_ = fiance_ ? Stage::kEngaged : Stage::kNone;   // 1.x weddings are arranged again with the planner
 			return;
 		}
-		if (a_version != 3 && a_version != 4 && a_version != 5 && a_version != 6) return;
+		if (a_version != 3 && a_version != 4 && a_version != 5 && a_version != 6 && a_version != 7) return;
 		std::int32_t st = 0, planned = 0, venue = 0;
 		std::uint8_t perm = 0;
 		a_intfc->ReadRecordData(old);
@@ -3270,6 +3402,14 @@ namespace MM
 				if (const auto id = resolve(raw)) previewOrbs_.push_back(id);
 			}
 		}
+		if (a_version >= 7) {
+			a_intfc->ReadRecordData(n);
+			for (std::uint32_t i = 0; i < n && i < 256; ++i) {
+				RE::FormID raw = 0;
+				a_intfc->ReadRecordData(raw);
+				if (const auto id = resolve(raw)) disabledPrayerMarkers_.push_back(id);
+			}
+		}
 	}
 
 	void Courtship::Revert()
@@ -3293,6 +3433,8 @@ namespace MM
 		groundMarkers_.clear();
 		deferredMarkers_.clear();
 		pendingCleanupMarkers_.clear();
+		disabledPrayerMarkers_.clear();
+		pendingRestorePrayerMarkers_.clear();
 		guestLastPos_.clear();
 		guestStuckTicks_.clear();
 		helpSitterState_.clear();

@@ -13,6 +13,7 @@ import re
 import struct
 import sys
 import time
+import wave
 
 PLUGIN = "SlopMultipleMarriages.esp"
 SAMPLES = ("00026B3E", "00075CA6", "00075CA4", "00041F7D")   # printed so the naming rule can be checked
@@ -117,6 +118,17 @@ def main():
             rate = done_bytes / el if el > 0 else 0
             left = (total - done_bytes) / rate if rate else 0
             print("  %d/%d files, %.0f s elapsed, about %.0f s left" % (i, len(jobs), el, left))
+
+    # Write a 4-second silent .wav for the Temple of Mara Messenger's forcegreet line so it stays readable
+    # instead of flashing past without a voice file.
+    silent_dst = os.path.join(out, "Sound", "Voice", PLUGIN, "MaleEvenToned", "SMMMsgQ_SMMMsgGreet_00000866_1.wav")
+    os.makedirs(os.path.dirname(silent_dst), exist_ok=True)
+    with wave.open(silent_dst, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(22050)
+        wf.writeframes(b"\x00\x00" * (22050 * 4))
+    print("Wrote silent voice file: %s" % silent_dst)
     print("Done.")
 
 

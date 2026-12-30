@@ -125,6 +125,10 @@ namespace MM::Forms
 		r.venuePower = look.template operator()<RE::SpellItem>(VenuePower);
 		r.annulmentNote = look.template operator()<RE::TESBoundObject>(AnnulmentNote);
 		r.thugContract = look.template operator()<RE::TESBoundObject>(ThugContract);
+		r.messengerNPC = look.template operator()<RE::TESNPC>(MessengerNPC);
+		r.messengerQuest = look.template operator()<RE::TESQuest>(MessengerQuest);
+		r.messengerForceGreetPkg = look.template operator()<RE::TESPackage>(MessengerForceGreetPkg);
+		r.messengerLeavePkg = look.template operator()<RE::TESPackage>(MessengerLeavePkg);
 		r.stayHere = look.template operator()<RE::TESPackage>(SandboxHere);
 		r.guestFaction = look.template operator()<RE::TESFaction>(GuestFaction);
 		r.weddingQuest = look.template operator()<RE::TESQuest>(WeddingQuest);
