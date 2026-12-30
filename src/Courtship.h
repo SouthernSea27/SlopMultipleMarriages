@@ -152,6 +152,7 @@ namespace MM
 		std::size_t             groundMarkersTargetSitters_{ 0 };
 		std::size_t             venueRealSeats_{ 0 };
 		std::unordered_set<RE::FormID> deferredPlace_;         // officiant/fiance/guests skipped due to combat or dialogue
+		std::unordered_set<RE::FormID> strippedHomeSpouses_;   // spouse officiants whose home packages were stripped during gathering
 		std::vector<RE::FormID> previewOrbs_;
 		std::vector<RE::FormID> pendingCleanupOrbs_;           // preview orbs that couldn't be looked up yet (retried on load/tick)
 		float                   previewTimer_{ 0.0f };
