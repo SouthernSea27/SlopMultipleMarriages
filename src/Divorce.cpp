@@ -15,11 +15,18 @@ namespace MM
 		constexpr float kCourierDelayDays = 1.0f;            // ~24 in-game hours after divorce
 		constexpr float kMessengerLoadGrace = 10.0f;         // seconds after spawning to allow 3D to load before treating as interrupted
 		constexpr float kMessengerRetryCooldown = 60.0f;     // seconds before retrying messenger spawn after an interruption
+		constexpr float kMessengerDeferCooldown = 5.0f;      // seconds before retrying spawn when no candidate spot is far enough
+		constexpr float kMessengerMinSpawnDist = 500.0f;     // minimum horizontal distance from player after wall/ground snap
 		constexpr int   kMessengerMaxAttempts = 3;           // failed messenger attempts before direct-delivery fallback
 		constexpr float kMessengerApproachTimeout = 90.0f;   // seconds before direct-delivery fallback if messenger cannot reach player
 		constexpr float kMessengerLeaveTimeout = 75.0f;      // hard safety-net timeout (seconds) before despawning leaving messenger
 		constexpr float kMaramalGraceDays = 3.0f;            // 3 in-game days to pay Maramal
 		constexpr std::int32_t kMinDebtGold = 100;           // floor if player had < 200 gold at divorce
+
+		bool IsDirectDeliverySafe(RE::PlayerCharacter* a_player)
+		{
+			return a_player && !PlayerBusy() && !a_player->IsInCombat() && !Courtship::Get().IsWeddingActive();
+		}
 
 		bool GetCameraView(const RE::PlayerCharacter* a_player, RE::NiPoint3& a_camPos, RE::NiPoint3& a_camFwd, float& a_halfFovRad)
 		{
@@ -276,7 +283,7 @@ namespace MM
 		       loc->HasKeywordString("LocTypeHabitation");
 	}
 
-	bool Divorce::SpawnMessenger(DivorceDebt& a_d)
+	Divorce::SpawnResult Divorce::SpawnMessenger(DivorceDebt& a_d)
 	{
 		auto& f = Forms::Get();
 		auto* player = RE::PlayerCharacter::GetSingleton();
@@ -284,7 +291,7 @@ namespace MM
 		auto* xmarker = RE::TESForm::LookupByID<RE::TESBoundObject>(Forms::Vanilla::XMarkerHeading);
 		if (!player || !cell || !f.messengerNPC || !f.messengerQuest || !xmarker) {
 			logger::warn("Cannot spawn Temple of Mara messenger: missing forms");
-			return false;
+			return SpawnResult::kFailed;
 		}
 
 		const RE::NiPoint3 ppos = player->GetPosition();
@@ -301,7 +308,7 @@ namespace MM
 		const RE::NiPoint3 back{ -fwd2D.x, -fwd2D.y, 0.0f };
 		const RE::NiPoint3 right{ fwd2D.y, -fwd2D.x, 0.0f };
 
-		// Prefer a ground-valid spawn spot outside the active camera view.
+		// Prefer a ground-valid spawn spot outside the active camera view, at least kMessengerMinSpawnDist away.
 		const RE::NiPoint3 candidates[] = {
 			ppos + back * 1100.0f,
 			ppos + back * 950.0f + right * 450.0f,
@@ -310,11 +317,20 @@ namespace MM
 			ppos + right * 900.0f,
 			ppos - right * 900.0f,
 		};
-		RE::NiPoint3 spawnPos = SnapToGround(cell, ppos, candidates[0]);
+		RE::NiPoint3 spawnPos{};
 		bool foundOutOfView = false;
 		bool foundGround = false;
+		RE::NiPoint3 groundFallback{};
+		bool foundFarOutOfView = false;
+		RE::NiPoint3 outOfViewFallback{};
+		bool foundAnyFar = false;
+		RE::NiPoint3 anyFarFallback{};
 		for (const auto& c : candidates) {
 			const auto snapped = SnapToGround(cell, ppos, c);
+			const float dist2D = std::hypot(snapped.x - ppos.x, snapped.y - ppos.y);
+			if (dist2D < kMessengerMinSpawnDist) {
+				continue;
+			}
 			const bool goodHeight = std::abs(snapped.z - ppos.z) <= 250.0f;
 			const bool outOfView = !IsInCameraView(snapped, player);
 			if (goodHeight && outOfView) {
@@ -323,22 +339,34 @@ namespace MM
 				break;
 			}
 			if (goodHeight && !foundGround) {
-				spawnPos = snapped;
+				groundFallback = snapped;
 				foundGround = true;
 			}
+			if (outOfView && !foundFarOutOfView) {
+				outOfViewFallback = snapped;
+				foundFarOutOfView = true;
+			}
+			if (!foundAnyFar) {
+				anyFarFallback = snapped;
+				foundAnyFar = true;
+			}
 		}
-		if (!foundOutOfView && !foundGround) {
-			for (const auto& c : candidates) {
-				const auto snapped = SnapToGround(cell, ppos, c);
-				if (!IsInCameraView(snapped, player)) {
-					spawnPos = snapped;
-					break;
-				}
+		if (!foundOutOfView) {
+			if (foundGround) {
+				spawnPos = groundFallback;
+			} else if (foundFarOutOfView) {
+				spawnPos = outOfViewFallback;
+			} else if (foundAnyFar) {
+				spawnPos = anyFarFallback;
+			} else {
+				logger::info("Deferring Temple of Mara messenger spawn for {}: no candidate spot >= {:.0f} units away; retrying in {:.0f}s",
+					a_d.name, kMessengerMinSpawnDist, kMessengerDeferCooldown);
+				return SpawnResult::kDeferred;
 			}
 		}
 
 		auto markerPtr = player->PlaceObjectAtMe(xmarker, false);
-		if (!markerPtr) return false;
+		if (!markerPtr) return SpawnResult::kFailed;
 		markerPtr->SetPosition(spawnPos);
 
 		auto msgPtr = markerPtr->PlaceObjectAtMe(f.messengerNPC, false);
@@ -346,7 +374,7 @@ namespace MM
 		if (!msgActor) {
 			markerPtr->Disable();
 			markerPtr->SetDelete(true);
-			return false;
+			return SpawnResult::kFailed;
 		}
 		msgActor->SetPosition(spawnPos, true);
 
@@ -381,7 +409,7 @@ namespace MM
 
 		logger::info("Spawned Temple of Mara messenger [{:08X}] for {} ({} gold) at dist={:.0f}",
 			messengerRef_, a_d.name, a_d.amount, spawnPos.GetDistance(ppos));
-		return true;
+		return SpawnResult::kSpawned;
 	}
 
 	void Divorce::OnMessengerGreeted(RE::Actor* a_speaker)
@@ -461,15 +489,24 @@ namespace MM
 			// Player left the area or messenger failed to load/was interrupted before greeting.
 			const RE::FormID sp = messengerSpouse_;
 			const int fails = ++messengerFailCount_[sp];
-			messengerCooldown_ = kMessengerRetryCooldown;
 			if (fails >= kMessengerMaxAttempts) {
-				logger::info("Temple of Mara messenger interrupted {}/{} times (loaded={}, indoors={}, dist={:.0f}); using direct delivery fallback",
-					fails, kMessengerMaxAttempts, loaded, playerIndoors, dist);
-				messengerFailCount_.erase(sp);
-				CleanupMessenger();
-				DeliverNoticeDirect(a_player, *it, "messenger exceeded retry cap");
+				if (!popupOpen_ && IsDirectDeliverySafe(a_player)) {
+					logger::info("Temple of Mara messenger interrupted {}/{} times (loaded={}, indoors={}, dist={:.0f}); using direct delivery fallback",
+						fails, kMessengerMaxAttempts, loaded, playerIndoors, dist);
+					messengerFailCount_.erase(sp);
+					CleanupMessenger();
+					DeliverNoticeDirect(a_player, *it, "messenger exceeded retry cap");
+				} else {
+					if (it->state == DivorceDebt::State::kCourierSent) {
+						it->state = DivorceDebt::State::kPendingCourier;
+					}
+					logger::info("Temple of Mara messenger interrupted {}/{} times (loaded={}, indoors={}, dist={:.0f}); holding direct delivery until player is out of combat, dialogue, and weddings",
+						fails, kMessengerMaxAttempts, loaded, playerIndoors, dist);
+					CleanupMessenger();
+				}
 				return;
 			}
+			messengerCooldown_ = kMessengerRetryCooldown;
 			if (it->state == DivorceDebt::State::kCourierSent) {
 				it->state = DivorceDebt::State::kPendingCourier;
 			}
@@ -483,8 +520,7 @@ namespace MM
 			msg->EvaluatePackage(true, false);
 		}
 
-		if (messengerElapsed_ >= kMessengerApproachTimeout &&
-			!PlayerBusy() && !a_player->IsInCombat() && !Courtship::Get().IsWeddingActive()) {
+		if (messengerElapsed_ >= kMessengerApproachTimeout && !popupOpen_ && IsDirectDeliverySafe(a_player)) {
 			logger::info("Temple of Mara messenger could not reach player after {:.0f}s (dist={:.0f}); using direct delivery fallback",
 				messengerElapsed_, dist);
 			messengerFailCount_.erase(messengerSpouse_);
@@ -1193,6 +1229,7 @@ namespace MM
 			if (auto* ex = RE::TESForm::LookupByID<RE::Actor>(it->spouse); ex && ex->IsDead() && !ex->Is3DLoaded()) {
 				logger::info("Unloaded ex-spouse {} [{:08X}] found dead during tick: clearing annulment debt", it->name, it->spouse);
 				if (it->state == DivorceDebt::State::kCourierSent) RemoveNoticeFromCourierChest();
+				messengerFailCount_.erase(it->spouse);
 				it = debts_.erase(it);
 				clearedUnloadedDead = true;
 			} else {
@@ -1209,11 +1246,20 @@ namespace MM
 		for (auto& d : debts_) {
 			switch (d.state) {
 			case DivorceDebt::State::kPendingCourier:
-				if (now >= d.triggerDay && messengerPhase_ == MessengerPhase::kIdle &&
-				    messengerCooldown_ <= 0.0f && !popupOpen_ && IsSettlementOutdoorsSafe(player)) {
-					if (!SpawnMessenger(d)) {
+				if (auto fcIt = messengerFailCount_.find(d.spouse);
+				    fcIt != messengerFailCount_.end() && fcIt->second >= kMessengerMaxAttempts) {
+					if (!popupOpen_ && IsDirectDeliverySafe(player)) {
+						messengerFailCount_.erase(fcIt);
+						DeliverNoticeDirect(player, d, "messenger exceeded retry cap");
+					}
+				} else if (now >= d.triggerDay && messengerPhase_ == MessengerPhase::kIdle &&
+				           messengerCooldown_ <= 0.0f && !popupOpen_ && IsSettlementOutdoorsSafe(player)) {
+					const auto res = SpawnMessenger(d);
+					if (res == SpawnResult::kDeferred) {
+						messengerCooldown_ = kMessengerDeferCooldown;
+					} else if (res == SpawnResult::kFailed) {
 						messengerCooldown_ = kMessengerRetryCooldown;
-						if (++messengerFailCount_[d.spouse] >= kMessengerMaxAttempts) {
+						if (++messengerFailCount_[d.spouse] >= kMessengerMaxAttempts && IsDirectDeliverySafe(player)) {
 							messengerFailCount_.erase(d.spouse);
 							DeliverNoticeDirect(player, d, "messenger spawn failed");
 						}

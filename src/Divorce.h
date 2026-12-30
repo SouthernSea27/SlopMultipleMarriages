@@ -66,8 +66,15 @@ namespace MM
 		void SpawnWildernessThugs(const DivorceDebt& a_d);
 		[[nodiscard]] bool IsWildernessSafeForThugs(RE::PlayerCharacter* a_player) const;
 		[[nodiscard]] bool IsSettlementOutdoorsSafe(RE::PlayerCharacter* a_player) const;
+		enum class SpawnResult : std::int32_t
+		{
+			kSpawned = 0,
+			kDeferred = 1,
+			kFailed = 2,
+		};
+
 		void MigrateLegacyCourierChest();
-		bool SpawnMessenger(DivorceDebt& a_d);
+		SpawnResult SpawnMessenger(DivorceDebt& a_d);
 		void TickMessenger(RE::PlayerCharacter* a_player);
 		void CleanupMessenger();
 

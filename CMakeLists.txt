@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/version.txt" MM_VERSION LIMIT_COUNT 1)
 string(STRIP "${MM_VERSION}" MM_VERSION)
-project(SlopMultipleMarriages VERSION ${MM_VERSION} LANGUAGES CXX)
+project(SlopMultipleMarriages VERSION ${MM_VERSION} LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -29,7 +29,7 @@ find_package(spdlog CONFIG REQUIRED)
 
 file(GLOB MM_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
 
-add_library(SlopMultipleMarriages SHARED ${MM_SOURCES})
+add_library(SlopMultipleMarriages SHARED ${MM_SOURCES} "${CMAKE_CURRENT_SOURCE_DIR}/src/version.rc")
 target_include_directories(SlopMultipleMarriages PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_precompile_headers(SlopMultipleMarriages PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include/PCH.h")
 target_link_libraries(SlopMultipleMarriages PRIVATE CommonLibSSE::CommonLibSSE spdlog::spdlog)
