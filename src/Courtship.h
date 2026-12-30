@@ -97,7 +97,7 @@ namespace MM
 		void RetryPendingOrbCleanup();
 		void PlaceDeferredParty(const std::array<RE::TESObjectREFR*, 6>& a_m);
 		void ApplySeatLimit();
-		void ApplyGuestPackages();
+		void ApplyGuestPackages(bool a_skipFollowers = false, bool a_reset = true);
 		void ReleaseGuestPackages();
 		void ApplyFollowerBehavior(const std::array<RE::TESObjectREFR*, 6>& a_m, bool a_reset = true);
 		void ReleaseFollowerBehavior();
@@ -143,6 +143,9 @@ namespace MM
 		float                   receptionTime_{ 0.0f };
 		bool                    readyNotified_{ false };
 		bool                    settleNotified_{ false };
+		bool                    gatheringCloseTriggered_{ false };
+		bool                    missingPrincipalNotified_{ false };
+		bool                    arrangedBlockLogged_{ false };
 		bool                    closingSpeechDone_{ false };
 		bool                    receptionCelebrated_{ false };
 		bool                    groundMarkersPlaced_{ false };

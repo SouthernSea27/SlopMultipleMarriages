@@ -34,6 +34,15 @@ namespace MM
 
 		RE::Actor* Ref(RE::FormID a_id) { return a_id ? RE::TESForm::LookupByID<RE::Actor>(a_id) : nullptr; }
 
+		bool IsActiveFollower(RE::Actor* a_actor)
+		{
+			if (!a_actor || a_actor->IsPlayerRef()) return false;
+			auto& f = Forms::Get();
+			auto* currentFollower = RE::TESForm::LookupByID<RE::TESFaction>(Forms::Vanilla::CurrentFollowerFaction);
+			return (currentFollower && FactionRank(a_actor, currentFollower) >= 0) ||
+			       (f.sffManaged && FactionRank(a_actor, f.sffManaged) >= 0);
+		}
+
 		RE::Actor* CurrentDialogueSpeaker()
 		{
 			if (auto* ui = RE::UI::GetSingleton(); ui && ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME)) {
@@ -424,6 +433,9 @@ namespace MM
 		altarWait_ = 0.0f;
 		arrived_ = 0;
 		settleNotified_ = false;
+		gatheringCloseTriggered_ = false;
+		missingPrincipalNotified_ = false;
+		arrangedBlockLogged_ = false;
 		deferredPlace_.clear();
 		ClearPreviewOrbs();
 		RetryPendingOrbCleanup();
@@ -716,6 +728,7 @@ namespace MM
 		}
 		ceremonyDay_ = std::floor(GameDaysPassed()) + 1.0f;
 		stage_ = Stage::kArranged;
+		arrangedBlockLogged_ = false;
 		QuestStage(Forms::Stage::Arranged);
 		Objective(10, true);
 		Objective(20, false);
@@ -1314,6 +1327,9 @@ namespace MM
 		arrived_ = 0;
 		readyNotified_ = false;
 		settleNotified_ = false;
+		gatheringCloseTriggered_ = false;
+		missingPrincipalNotified_ = false;
+		arrangedBlockLogged_ = false;
 		deferredPlace_.clear();
 		officiantLastPos_ = {};
 		officiantStuckTicks_ = 0;
@@ -1373,11 +1389,18 @@ namespace MM
 				Native::EvaluateSoon(off->GetFormID());
 			}
 		}
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* venueCell = (haveVenue && m[0]) ? m[0]->GetParentCell() : nullptr;
+		const bool isInteriorVenue = venueCell && venueCell->IsInteriorCell();
+		const bool playerClose = !haveVenue || isInteriorVenue || (player && Dist(player, m[0]) < kStartDistance);
+		gatheringCloseTriggered_ = playerClose;
+
 		// Apply seat limit BEFORE placing guests so excess guests are dropped cleanly while still away.
+		ReleaseFollowerBehavior();
 		ApplySeatLimit();
-		ApplyGuestPackages();
+		ApplyGuestPackages(!playerClose, true);
 		venueRealSeats_ = 0;
-		if (haveVenue) {
+		if (haveVenue && playerClose) {
 			ApplyFollowerBehavior(m, true);
 		}
 		if (cleanupOldVenueMarkers) {
@@ -1397,7 +1420,6 @@ namespace MM
 		}
 		if (haveVenue) {
 			const auto sitters = ActiveSitters();
-			auto* venueCell = m[0] ? m[0]->GetParentCell() : nullptr;
 			const auto optSeats = Guests::FindReachableFreeSeats(m[3], m[4], kGuestSitRadius, sitters, false);
 			const auto seatSpots = optSeats ? *optSeats : std::vector<Guests::SeatSpot>{};
 			if (optSeats) {
@@ -1459,6 +1481,7 @@ namespace MM
 				const auto id = guests_[gi];
 				auto* g = Ref(id);
 				if (!g || g->IsDead() || g->IsDisabled()) continue;
+				if (!playerClose && IsActiveFollower(g)) continue;
 				if (g->IsInCombat() || g == dialogueSpeaker) {
 					deferredPlace_.insert(id);
 					continue;
@@ -1526,11 +1549,13 @@ namespace MM
 				Native::EvaluateSoon(g->GetFormID());
 			}
 			for (auto id : sitters) Native::EvaluateSoon(id);
-			logger::info("BeginGathering: placed {} guest(s) at own seats/floor spots (realSeats={}, floorMarkers={}, deferred={})",
-				placedGuests, venueRealSeats_, groundMarkers_.size(), deferredPlace_.size());
+			logger::info("BeginGathering: placed {} guest(s) at own seats/floor spots (realSeats={}, floorMarkers={}, deferred={}, playerClose={})",
+				placedGuests, venueRealSeats_, groundMarkers_.size(), deferredPlace_.size(), playerClose);
 		}
-		readyNotified_ = true;
-		Notify("Your wedding is ready. Step up to the altar to begin the ceremony.");
+		if (playerClose) {
+			readyNotified_ = true;
+			Notify("Your wedding is ready. Step up to the altar to begin the ceremony.");
+		}
 	}
 
 	void Courtship::StartCeremony()
@@ -1541,6 +1566,7 @@ namespace MM
 		altarWait_ = 0.0f;
 		readyNotified_ = false;
 		settleNotified_ = false;
+		missingPrincipalNotified_ = false;
 		officiantLastPos_ = {};
 		officiantStuckTicks_ = 0;
 		std::array<RE::TESObjectREFR*, 6> m{};
@@ -1626,16 +1652,22 @@ namespace MM
 		helpSitterState_.clear();
 		sitterClock_ = 0.0f;
 		ceremonySpouse_ = 0;
+		const bool wasNotified = readyNotified_;
 		stage_ = Stage::kArranged;
 		waited_ = 0.0f;
 		altarWait_ = 0.0f;
 		readyNotified_ = false;
 		settleNotified_ = false;
+		gatheringCloseTriggered_ = false;
+		missingPrincipalNotified_ = false;
+		arrangedBlockLogged_ = false;
 		deferredPlace_.clear();
 		officiantLastPos_ = {};
 		officiantStuckTicks_ = 0;
 		logger::info("Wedding put off: {}", a_why);
-		Notify("The wedding was put off. Come back to the venue to try again.");
+		if (wasNotified) {
+			Notify("The wedding was put off. Come back to the venue to try again.");
+		}
 	}
 
 	bool Courtship::IsGuestSideA(std::size_t a_index) const
@@ -1651,18 +1683,21 @@ namespace MM
 		return (a_index % 2) == 0;
 	}
 
-	void Courtship::ApplyGuestPackages()
+	void Courtship::ApplyGuestPackages(bool a_skipFollowers, bool a_reset)
 	{
-		ReleaseGuestPackages();
+		if (a_reset) ReleaseGuestPackages();
 		if (guests_.empty()) return;
 		auto& f = Forms::Get();
 		const bool hasPU = Papyrus::HasPapyrusUtil();
 		constexpr std::int32_t kWeddingGuestPri = 100;   // above Spouses.cpp sandbox (60/61) and other lower overrides
 
+		std::size_t appliedNow = 0;
 		for (std::size_t gi = 0; gi < guests_.size(); ++gi) {
 			const auto id = guests_[gi];
+			if (!a_reset && (guestSteered_.contains(id) || std::ranges::find(followerSteered_, id) != followerSteered_.end())) continue;
 			auto* a = Ref(id);
 			if (!a || a->IsDead() || a->IsDisabled()) continue;
+			if (a_skipFollowers && IsActiveFollower(a)) continue;
 
 			const bool sideA = IsGuestSideA(gi);
 			if (hasPU) {
@@ -1671,11 +1706,12 @@ namespace MM
 				if (standPkg) Papyrus::CallStatic("ActorUtil", "AddPackageOverride", a, standPkg, kWeddingGuestPri - 1, 0);
 				if (sitPkg) Papyrus::CallStatic("ActorUtil", "AddPackageOverride", a, sitPkg, kWeddingGuestPri, 0);
 				guestSteered_.insert(id);
+				++appliedNow;
 			}
 			Native::EvaluateSoon(id);
 		}
-		if (!guestSteered_.empty()) {
-			logger::info("Applied wedding sit/stand package overrides to {} guest(s)", guestSteered_.size());
+		if (appliedNow > 0) {
+			logger::info("Applied wedding sit/stand package overrides to {} guest(s) (total {})", appliedNow, guestSteered_.size());
 		}
 	}
 
@@ -1706,7 +1742,6 @@ namespace MM
 		auto& f = Forms::Get();
 		auto* pl = RE::ProcessLists::GetSingleton();
 		if (!pl) return;
-		auto* currentFollower = RE::TESForm::LookupByID<RE::TESFaction>(Forms::Vanilla::CurrentFollowerFaction);
 		const RE::FormID offID = Officiant() ? Officiant()->GetFormID() : 0;
 
 		std::vector<RE::Actor*> activeFollowers;
@@ -1717,9 +1752,7 @@ namespace MM
 			if (id == fiance_ || id == receptionSpouse_ || id == ceremonySpouse_ || id == offID) continue;
 			if (!a_reset && std::ranges::find(followerSteered_, id) != followerSteered_.end()) continue;
 			if (!a_reset && mode == 2 && Dist(a.get(), a_m[0]) >= kStartDistance) continue;
-			const bool isFollower = (currentFollower && FactionRank(a.get(), currentFollower) >= 0) ||
-			                        (f.sffManaged && FactionRank(a.get(), f.sffManaged) >= 0);
-			if (isFollower) activeFollowers.push_back(a.get());
+			if (IsActiveFollower(a.get())) activeFollowers.push_back(a.get());
 		}
 		if (activeFollowers.empty()) return;
 
@@ -2153,12 +2186,27 @@ namespace MM
 
 		switch (stage_) {
 		case Stage::kArranged:
-			if (GameDaysPassed() >= ceremonyDay_ && venueCell && venueCell->IsAttached() && !PlayerBusy()) {
+			if (GameDaysPassed() >= ceremonyDay_) {
+				const float rawDist = (!venueCell && m[0] && player->GetWorldspace() && m[0]->GetWorldspace() == player->GetWorldspace())
+					? player->GetPosition().GetDistance(m[0]->GetPosition())
+					: playerDist;
 				const bool playerAtVenue = isInteriorVenue
 					? (player->GetParentCell() == venueCell && playerDist < kLeaveDistance)
-					: (playerDist < kOutdoorStartDistance);
+					: (rawDist < kOutdoorStartDistance);
 				if (playerAtVenue) {
-					BeginGathering();
+					if (venueCell && venueCell->IsAttached() && !PlayerBusy()) {
+						arrangedBlockLogged_ = false;
+						BeginGathering();
+					} else if (!arrangedBlockLogged_ && (!venueCell || !venueCell->IsAttached())) {
+						arrangedBlockLogged_ = true;
+						logger::info("Due wedding not starting despite player in range (dist={:.0f}, interior={}, venueCell={:08X}, attached={}, playerCell={:08X}, busy={})",
+							rawDist, isInteriorVenue, venueCell ? venueCell->GetFormID() : 0,
+							venueCell && venueCell->IsAttached(),
+							player->GetParentCell() ? player->GetParentCell()->GetFormID() : 0,
+							PlayerBusy());
+					}
+				} else {
+					arrangedBlockLogged_ = false;
 				}
 			}
 			break;
@@ -2168,23 +2216,35 @@ namespace MM
 					PutOff("player left the venue");
 					break;
 				}
+				const bool playerClose = isInteriorVenue || playerDist < kStartDistance;
 				waited_ += 1.0f;
-				sitterClock_ += 1.0f;
 				if (!deferredPlace_.empty()) {
 					PlaceDeferredParty(m);
 				}
-				if (static_cast<int>(waited_) % 2 == 0) {
-					// Catch active followers who finished transitioning through the load door after BeginGathering().
-					ApplyFollowerBehavior(m, false);
-				}
-				if (static_cast<int>(waited_) % 5 == 0) {
-					SpreadJammedGuests(m);
-				}
-				if (static_cast<int>(waited_) % 3 == 0) {
-					HelpUnseatedSitters(m);
-				}
-				if (static_cast<int>(waited_) % 10 == 0) {
-					LogUnseatedSitters(m, "gathering");
+				if (playerClose) {
+					if (!gatheringCloseTriggered_) {
+						gatheringCloseTriggered_ = true;
+						ApplyFollowerBehavior(m, true);
+						ApplyGuestPackages(false, false);
+						if (!readyNotified_) {
+							readyNotified_ = true;
+							Notify("Your wedding is ready. Step up to the altar to begin the ceremony.");
+						}
+					}
+					sitterClock_ += 1.0f;
+					if (static_cast<int>(sitterClock_) % 2 == 0) {
+						// Catch active followers who finished transitioning through the load door after BeginGathering().
+						ApplyFollowerBehavior(m, false);
+					}
+					if (static_cast<int>(sitterClock_) % 5 == 0) {
+						SpreadJammedGuests(m);
+					}
+					if (static_cast<int>(sitterClock_) % 3 == 0) {
+						HelpUnseatedSitters(m);
+					}
+					if (static_cast<int>(sitterClock_) % 10 == 0) {
+						LogUnseatedSitters(m, "gathering");
+					}
 				}
 				const auto sitters = ActiveSitters();
 				const std::size_t totalSitters = sitters.size();
@@ -2211,57 +2271,79 @@ namespace MM
 				}
 				arrived_ = n;
 
-				// Step up to the altar to start the ceremony; do a brief settle check (capped at 20s)
+				// Step up to the altar to start the ceremony; do a brief settle check (capped at 20s for guests)
 				// so the officiant and fiance are loaded in place and most guests are seated.
 				const float altarDist = std::min(Dist(player, m[5]), Dist(player, m[0]));
-				if (altarDist < kAltarStartDist && !PlayerBusy()) {
-					auto* off = Officiant();
-					auto* lover = Fiance();
-					auto* dialogueSpeaker = CurrentDialogueSpeaker();
-					const bool offReady = off && !off->IsDead() && off->Is3DLoaded() && Dist(off, m[1]) < kInPlace;
-					const bool loverReady = lover && !lover->IsDead() && lover->Is3DLoaded() && Dist(lover, m[2]) < kInPlace;
-					std::size_t arrivedSitters = 0;
-					std::size_t seatedSitters = 0;
-					for (auto id : sitters) {
-						auto* g = Ref(id);
-						if (!g || g->IsDead() || !g->Is3DLoaded()) continue;
-						if (std::min(Dist(g, m[3]), Dist(g, m[4])) >= kGuestArrived) continue;
-						++arrivedSitters;
-						auto* st = g->AsActorState();
-						if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) ++seatedSitters;
-					}
-					const bool guestsSettled = arrivedSitters == 0 ||
-						(seatedSitters * 4 >= arrivedSitters * 3) ||
-						(arrivedSitters - seatedSitters <= 1);
+				if (altarDist < kAltarStartDist) {
+					if (!PlayerBusy()) {
+						auto* off = Officiant();
+						auto* lover = Fiance();
+						auto* dialogueSpeaker = CurrentDialogueSpeaker();
+						const bool offReady = off && !off->IsDead() && off->Is3DLoaded() && Dist(off, m[1]) < kInPlace;
+						const bool loverReady = lover && !lover->IsDead() && lover->Is3DLoaded() && Dist(lover, m[2]) < kInPlace;
+						std::size_t arrivedSitters = 0;
+						std::size_t seatedSitters = 0;
+						for (auto id : sitters) {
+							auto* g = Ref(id);
+							if (!g || g->IsDead() || !g->Is3DLoaded()) continue;
+							if (std::min(Dist(g, m[3]), Dist(g, m[4])) >= kGuestArrived) continue;
+							++arrivedSitters;
+							auto* st = g->AsActorState();
+							if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) ++seatedSitters;
+						}
+						const bool guestsSettled = arrivedSitters == 0 ||
+							(seatedSitters * 4 >= arrivedSitters * 3) ||
+							(arrivedSitters - seatedSitters <= 1);
 
-					if ((offReady && loverReady && guestsSettled && waited_ >= 2.0f) || altarWait_ >= kSettleMaxWait) {
-						if (altarWait_ >= kSettleMaxWait) {
-							logger::info("Altar settle cap ({:.0f}s) reached: offReady={} loverReady={} seated={}/{}",
-								kSettleMaxWait, offReady, loverReady, seatedSitters, arrivedSitters);
-						}
-						StartCeremony();
-					} else {
-						altarWait_ += 1.0f;
-						if (!offReady && off && !off->IsDead() && !off->IsInCombat() && off != dialogueSpeaker && Dist(off, m[1]) >= kInPlace) {
-							off->MoveTo(m[1]);
-							off->EvaluatePackage(true, false);
-						}
-						if (!loverReady && lover && !lover->IsDead() && !lover->IsInCombat() && lover != dialogueSpeaker && Dist(lover, m[2]) >= kInPlace) {
-							lover->MoveTo(m[2]);
-							lover->EvaluatePackage(true, false);
-						}
-						if (!settleNotified_) {
-							settleNotified_ = true;
-							if (!offReady || !loverReady) {
-								Notify("Waiting for the officiant and your betrothed to take their places at the altar...");
-							} else {
-								Notify("Waiting a moment for your guests to take their seats...");
+						if (offReady && loverReady && waited_ >= 2.0f && (guestsSettled || altarWait_ >= kSettleMaxWait)) {
+							if (altarWait_ >= kSettleMaxWait && !guestsSettled) {
+								logger::info("Altar guest settle cap ({:.0f}s) reached: seated={}/{}",
+									kSettleMaxWait, seatedSitters, arrivedSitters);
+							}
+							StartCeremony();
+						} else {
+							altarWait_ += 1.0f;
+							if (!offReady && off && !off->IsDead() && !off->IsInCombat() && off != dialogueSpeaker && Dist(off, m[1]) >= kInPlace) {
+								off->MoveTo(m[1]);
+								off->EvaluatePackage(true, false);
+							}
+							if (!loverReady && lover && !lover->IsDead() && !lover->IsInCombat() && lover != dialogueSpeaker && Dist(lover, m[2]) >= kInPlace) {
+								lover->MoveTo(m[2]);
+								lover->EvaluatePackage(true, false);
+							}
+							if ((!offReady || !loverReady) && altarWait_ >= kSettleMaxWait) {
+								if (!missingPrincipalNotified_) {
+									missingPrincipalNotified_ = true;
+									logger::warn("Altar wait cap ({:.0f}s) reached with missing principal(s): offReady={} (dead={}, loaded={}, dist={:.0f}) loverReady={} (dead={}, loaded={}, dist={:.0f})",
+										kSettleMaxWait,
+										offReady, !off || off->IsDead(), off && off->Is3DLoaded(), off ? Dist(off, m[1]) : 1e9f,
+										loverReady, !lover || lover->IsDead(), lover && lover->Is3DLoaded(), lover ? Dist(lover, m[2]) : 1e9f);
+									if (!offReady && !loverReady) {
+										Notify("Cannot start the ceremony yet: the officiant and your betrothed are not at the altar.");
+									} else if (!offReady) {
+										if (!off || off->IsDead()) {
+											Notify("Cannot start the ceremony: the officiant is unavailable. Choose another officiant in the wedding planner.");
+										} else {
+											Notify(fmt::format("Cannot start the ceremony yet: {} (officiant) is not at the altar.", off->GetDisplayFullName()));
+										}
+									} else {
+										Notify(fmt::format("Cannot start the ceremony yet: {} is not at the altar.", lover ? lover->GetDisplayFullName() : "your betrothed"));
+									}
+								}
+							} else if (!settleNotified_) {
+								settleNotified_ = true;
+								if (!offReady || !loverReady) {
+									Notify("Waiting for the officiant and your betrothed to take their places at the altar...");
+								} else {
+									Notify("Waiting a moment for your guests to take their seats...");
+								}
 							}
 						}
 					}
 				} else {
 					altarWait_ = 0.0f;
 					settleNotified_ = false;
+					missingPrincipalNotified_ = false;
 				}
 			}
 			break;
@@ -2271,6 +2353,9 @@ namespace MM
 			if (playerDist > leaveDist) {
 				PutOff("player left during the ceremony");
 				break;
+			}
+			if (!deferredPlace_.empty()) {
+				PlaceDeferredParty(m);
 			}
 			if (static_cast<int>(ceremonyTime_) % 3 == 0) {
 				ApplyFollowerBehavior(m, false);
@@ -2918,6 +3003,9 @@ namespace MM
 		receptionTime_ = 0.0f;
 		readyNotified_ = false;
 		settleNotified_ = false;
+		gatheringCloseTriggered_ = false;
+		missingPrincipalNotified_ = false;
+		arrangedBlockLogged_ = false;
 		closingSpeechDone_ = false;
 		receptionCelebrated_ = false;
 		groundMarkersPlaced_ = false;

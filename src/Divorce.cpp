@@ -14,6 +14,7 @@ namespace MM
 	{
 		constexpr float kCourierDelayDays = 1.0f;            // ~24 in-game hours after divorce
 		constexpr float kCourierFallbackDays = 1.0f;         // direct delivery fallback if courier hasn't delivered after ~1 in-game day
+		constexpr float kCourierRunningGraceDays = 1.0f;     // extra day to wait if WICourier is actively running with our notice
 		constexpr float kMaramalGraceDays = 3.0f;       // 3 in-game days to pay Maramal
 		constexpr std::int32_t kMinDebtGold = 100;      // floor if player had < 200 gold at divorce
 
@@ -111,7 +112,7 @@ namespace MM
 			return true;
 		}
 
-		void DeliverNoticeDirect(RE::PlayerCharacter* a_player, DivorceDebt& a_d, const char* a_reason)
+		void DeliverNoticeDirect(RE::PlayerCharacter* a_player, DivorceDebt& a_d, const char* a_reason, bool a_removeFromChest)
 		{
 			auto& f = Forms::Get();
 			if (!a_player || !f.annulmentNote) return;
@@ -123,7 +124,7 @@ namespace MM
 				? a_player->GetParentCell()->GetFormEditorID() : "?";
 			const char* locName = (a_player->GetCurrentLocation() && a_player->GetCurrentLocation()->GetName())
 				? a_player->GetCurrentLocation()->GetName() : "none";
-			if (!qRunning && f.wiCourierContainer && ItemCount(f.wiCourierContainer, f.annulmentNote) > 0) {
+			if (a_removeFromChest && f.wiCourierContainer && ItemCount(f.wiCourierContainer, f.annulmentNote) > 0) {
 				f.wiCourierContainer->RemoveItem(f.annulmentNote, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
 				if (f.wiCourierItemCount) {
 					std::int32_t remaining = 0;
@@ -851,10 +852,9 @@ namespace MM
 						logger::info("Dispatched WICourier with annulment notice for {} ({} gold; fallback day {:.2f})",
 							d.name, d.amount, d.deadlineDay);
 					} else if (now >= d.triggerDay + kCourierFallbackDays &&
-					           (!f.wiCourierQuest || !Running(f.wiCourierQuest)) &&
 					           player && f.annulmentNote && !PlayerBusy() && !player->IsInCombat() &&
 					           !Courtship::Get().IsWeddingActive()) {
-						DeliverNoticeDirect(player, d, "courier queue unavailable after 1 day");
+						DeliverNoticeDirect(player, d, "courier queue unavailable after 1 day", false);
 					}
 				}
 				break;
@@ -868,13 +868,16 @@ namespace MM
 					// Rescue saves (e.g. v2.3.1-v2.3.10) where kCourierSent was set without the notice ever entering WICourierContainer.
 					logger::info("Re-queuing missing annulment notice in WICourierContainer for {}", d.name);
 					QueueCourierNotice();
-				} else if (d.deadlineDay > 0.0f && now >= d.deadlineDay &&
-				           (!f.wiCourierQuest || !Running(f.wiCourierQuest)) &&
+				} else if (d.deadlineDay > 0.0f &&
 				           player && f.annulmentNote && !PlayerBusy() && !player->IsInCombat() &&
 				           !Courtship::Get().IsWeddingActive()) {
-					// Direct delivery fallback if the courier hasn't caught up after ~1 day (and isn't currently running):
-					// remove the undelivered copy from WICourierContainer and place it directly in the player's inventory so the popup opens.
-					DeliverNoticeDirect(player, d, "courier delivery timed out");
+					const bool courierRunning = f.wiCourierQuest && Running(f.wiCourierQuest);
+					const float effectiveDeadline = courierRunning ? (d.deadlineDay + kCourierRunningGraceDays) : d.deadlineDay;
+					if (now >= effectiveDeadline) {
+						// Direct delivery fallback if the courier hasn't caught up (1 day if stopped, 2 days if still running):
+						// remove the undelivered copy from WICourierContainer and place it directly in the player's inventory so the popup opens.
+						DeliverNoticeDirect(player, d, courierRunning ? "courier still running after 2 days" : "courier delivery timed out", true);
+					}
 				}
 				break;
 			case DivorceDebt::State::kGracePeriod:
