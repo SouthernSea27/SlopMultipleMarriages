@@ -66,10 +66,12 @@ Q_RM, Q_WED, Q_FIN = 0x00074793, 0x0007404E, 0x00021382
 V_SCENE = 0x00074791
 MARAMAL_BLESSING = 0x00041F7D        # "Blessings of Mara upon you!" (voiced, Maramal)
 TEMPLE_CELL = 0x00016BD7
-WICOURIER_NPC = 0x00039FB7           # WICourier (template for Temple of Mara Messenger)
+WICOURIER_NPC = 0x00039F83           # WICourier NPC_ BaseID (template for Temple of Mara Messenger)
+KNOWN_REFR_IDS = {0x00039FB7}        # WICourierRef (REFR; must never be used as NPC_ TPLT)
+KNOWN_NPC_TEMPLATES = {WICOURIER_NPC}
 RACE_NORD = 0x00013746
 CLASS_CITIZEN = 0x00013176
-VOICE_MALE_EVEN_TONED = 0x00013AD2
+VOICE_MALE_YOUNG_EAGER = 0x00013AD1  # MaleYoungEager (matches WICourier template)
 
 F_GetDistance, F_GetItemCount, F_GetQuestRunning, F_GetStage, F_GetStageDone = 1, 47, 56, 58, 59
 F_GetInCell, F_GetInFaction, F_GetIsID, F_GetGlobalValue = 67, 71, 72, 74
@@ -660,8 +662,8 @@ def build_quests():
 
 
 def build_messenger_npc():
-    # Template from WICourier (0x39FB7): inherit Traits, Stats, SpellList, AIData, Inventory, AttackData, Keywords
-    # (0x191B), keeping our own FULL name, no vanilla packages, and no vanilla script.
+    # Template from WICourier NPC_ BaseID (0x00039F83): inherit Traits, Stats, SpellList, AIData, Inventory,
+    # AttackData, Keywords (0x191B), keeping our own FULL name, no vanilla packages, and no vanilla script.
     acbs = struct.pack("<IhhHHHHhHhH", 0x00000012, 0, 0, 10, 0, 0, 100, 0, 0x191B, 0, 0)
     return Record("NPC_", ID["NPC_Messenger"], [
         sub("EDID", zstr("SMMMessenger")),
@@ -670,7 +672,7 @@ def build_messenger_npc():
         sub("TPLT", u32(WICOURIER_NPC)),
         sub("RNAM", u32(RACE_NORD)),
         sub("CNAM", u32(CLASS_CITIZEN)),
-        sub("VTCK", u32(VOICE_MALE_EVEN_TONED)),
+        sub("VTCK", u32(VOICE_MALE_YOUNG_EAGER)),
         sub("FULL", zstr("Temple of Mara Messenger")),
         sub("SHRT", zstr("Messenger")),
         sub("NAM6", f32(1.0)),
@@ -794,6 +796,37 @@ def write_voice_map(rows):
             f.write(f"{loc:03X}\t{q}\t{tpc}\t{van:08X}\t{n}\n")
 
 
+def check_templates(groups):
+    """Ensure every NPC_ TPLT subrecord references a known NPC_ BaseID (never a REFR)."""
+    own_npcs = set()
+    bad = []
+
+    def collect(items):
+        for it in items:
+            if isinstance(it, Group):
+                collect(it.children)
+            elif it.typ == "NPC_":
+                own_npcs.add(it.formid)
+
+    def walk(items):
+        for it in items:
+            if isinstance(it, Group):
+                walk(it.children)
+                continue
+            if it.typ != "NPC_":
+                continue
+            for raw in it.subs:
+                if raw[:4] == b"TPLT":
+                    tplt_id = struct.unpack_from("<I", raw, 6)[0]
+                    if tplt_id == 0 or tplt_id in KNOWN_REFR_IDS or (tplt_id not in KNOWN_NPC_TEMPLATES and tplt_id not in own_npcs):
+                        bad.append("NPC_ %08X: invalid TPLT %08X (must reference a known NPC_ BaseID, not a REFR)" % (it.formid, tplt_id))
+
+    collect(groups)
+    walk(groups)
+    if bad:
+        raise SystemExit("bad templates:\n  " + "\n  ".join(bad))
+
+
 def main():
     vm = json.load(open(os.path.join(HERE, "vanilla_marriage.json"), encoding="utf-8"))
     groups, info_map, topic_map, voice_rows = build(vm)
@@ -804,6 +837,7 @@ def main():
         sub("MAST", zstr("Skyrim.esm")), sub("DATA", struct.pack("<Q", 0))], flags=TES4_FLAGS)
     blob = tes4.pack() + b"".join(g.pack() for g in groups)
     check_conditions(groups)
+    check_templates(groups)
     os.makedirs(os.path.dirname(SEQ_PATH), exist_ok=True)
     with open(ESP_PATH, "wb") as f: f.write(blob)
     with open(SEQ_PATH, "wb") as f: f.write(u32(ID["QUST_Court"]))

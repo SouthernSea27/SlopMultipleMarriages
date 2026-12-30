@@ -91,5 +91,7 @@ namespace MM
 		RE::FormID                         leaveMarkerRef_{ 0 };
 		RE::FormID                         messengerSpouse_{ 0 };
 		float                              messengerElapsed_{ 0.0f };
+		float                              messengerCooldown_{ 0.0f };
+		std::unordered_map<RE::FormID, int> messengerFailCount_;
 	};
 }

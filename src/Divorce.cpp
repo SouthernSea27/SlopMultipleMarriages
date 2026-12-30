@@ -13,10 +13,63 @@ namespace MM
 	namespace
 	{
 		constexpr float kCourierDelayDays = 1.0f;            // ~24 in-game hours after divorce
+		constexpr float kMessengerLoadGrace = 10.0f;         // seconds after spawning to allow 3D to load before treating as interrupted
+		constexpr float kMessengerRetryCooldown = 60.0f;     // seconds before retrying messenger spawn after an interruption
+		constexpr int   kMessengerMaxAttempts = 3;           // failed messenger attempts before direct-delivery fallback
 		constexpr float kMessengerApproachTimeout = 90.0f;   // seconds before direct-delivery fallback if messenger cannot reach player
-		constexpr float kMessengerLeaveTimeout = 35.0f;      // seconds before despawning leaving messenger
+		constexpr float kMessengerLeaveTimeout = 75.0f;      // hard safety-net timeout (seconds) before despawning leaving messenger
 		constexpr float kMaramalGraceDays = 3.0f;            // 3 in-game days to pay Maramal
 		constexpr std::int32_t kMinDebtGold = 100;           // floor if player had < 200 gold at divorce
+
+		bool GetCameraView(const RE::PlayerCharacter* a_player, RE::NiPoint3& a_camPos, RE::NiPoint3& a_camFwd, float& a_halfFovRad)
+		{
+			float fovDeg = 80.0f;
+			if (auto* cam = RE::PlayerCamera::GetSingleton()) {
+				if (cam->worldFOV > 20.0f && cam->worldFOV < 160.0f) {
+					fovDeg = cam->worldFOV;
+				}
+				if (cam->cameraRoot) {
+					a_camPos = cam->cameraRoot->world.translate;
+					const auto& r = cam->cameraRoot->world.rotate;
+					a_camFwd = RE::NiPoint3{ r.entry[0][1], r.entry[1][1], r.entry[2][1] };
+					const float len = a_camFwd.Length();
+					if (len > 1e-4f) {
+						a_camFwd /= len;
+						a_halfFovRad = (fovDeg * 0.5f) * (3.14159265f / 180.0f);
+						return true;
+					}
+				}
+			}
+			if (!a_player) return false;
+			a_camPos = a_player->GetPosition();
+			const float ang = a_player->GetAngleZ();
+			a_camFwd = RE::NiPoint3{ std::sin(ang), std::cos(ang), 0.0f };
+			a_halfFovRad = (fovDeg * 0.5f) * (3.14159265f / 180.0f);
+			return true;
+		}
+
+		bool IsInCameraView(const RE::NiPoint3& a_point, const RE::PlayerCharacter* a_player, float a_extraMarginDeg = 12.0f)
+		{
+			RE::NiPoint3 camPos, camFwd;
+			float halfFovRad = 0.7f;
+			if (!GetCameraView(a_player, camPos, camFwd, halfFovRad)) return false;
+
+			const float cosThresh = std::cos(std::min(halfFovRad + a_extraMarginDeg * (3.14159265f / 180.0f), 1.48f));
+			const RE::NiPoint3 samples[2] = {
+				a_point,
+				RE::NiPoint3{ a_point.x, a_point.y, a_point.z + 120.0f }
+			};
+			for (const auto& pt : samples) {
+				RE::NiPoint3 toPt = pt - camPos;
+				const float len = toPt.Length();
+				if (len < 1e-3f) return true;
+				toPt /= len;
+				if (camFwd.Dot(toPt) >= cosThresh) {
+					return true;
+				}
+			}
+			return false;
+		}
 
 		std::int32_t RefusalAmount(std::int32_t a_amount)
 		{
@@ -235,23 +288,49 @@ namespace MM
 		}
 
 		const RE::NiPoint3 ppos = player->GetPosition();
-		const float ang = player->GetAngleZ();
-		const RE::NiPoint3 back{ -std::sin(ang), -std::cos(ang), 0.0f };
-		const RE::NiPoint3 right{ std::cos(ang), -std::sin(ang), 0.0f };
+		RE::NiPoint3 camPos, camFwd;
+		float halfFovRad = 0.7f;
+		GetCameraView(player, camPos, camFwd, halfFovRad);
+		RE::NiPoint3 fwd2D{ camFwd.x, camFwd.y, 0.0f };
+		if (const float fwdLen = fwd2D.Length(); fwdLen > 1e-4f) {
+			fwd2D /= fwdLen;
+		} else {
+			const float ang = player->GetAngleZ();
+			fwd2D = RE::NiPoint3{ std::sin(ang), std::cos(ang), 0.0f };
+		}
+		const RE::NiPoint3 back{ -fwd2D.x, -fwd2D.y, 0.0f };
+		const RE::NiPoint3 right{ fwd2D.y, -fwd2D.x, 0.0f };
 
-		// Pick an out-of-sight spawn point behind the player at reasonable ground height.
-		RE::NiPoint3 spawnPos = SnapToGround(cell, ppos, ppos + back * 1100.0f);
-		if (std::abs(spawnPos.z - ppos.z) > 250.0f) {
-			const RE::NiPoint3 candidates[] = {
-				ppos + back * 950.0f + right * 450.0f,
-				ppos + back * 950.0f - right * 450.0f,
-				ppos + back * 750.0f,
-				ppos + right * 900.0f,
-				ppos - right * 900.0f,
-			};
+		// Prefer a ground-valid spawn spot outside the active camera view.
+		const RE::NiPoint3 candidates[] = {
+			ppos + back * 1100.0f,
+			ppos + back * 950.0f + right * 450.0f,
+			ppos + back * 950.0f - right * 450.0f,
+			ppos + back * 750.0f,
+			ppos + right * 900.0f,
+			ppos - right * 900.0f,
+		};
+		RE::NiPoint3 spawnPos = SnapToGround(cell, ppos, candidates[0]);
+		bool foundOutOfView = false;
+		bool foundGround = false;
+		for (const auto& c : candidates) {
+			const auto snapped = SnapToGround(cell, ppos, c);
+			const bool goodHeight = std::abs(snapped.z - ppos.z) <= 250.0f;
+			const bool outOfView = !IsInCameraView(snapped, player);
+			if (goodHeight && outOfView) {
+				spawnPos = snapped;
+				foundOutOfView = true;
+				break;
+			}
+			if (goodHeight && !foundGround) {
+				spawnPos = snapped;
+				foundGround = true;
+			}
+		}
+		if (!foundOutOfView && !foundGround) {
 			for (const auto& c : candidates) {
 				const auto snapped = SnapToGround(cell, ppos, c);
-				if (std::abs(snapped.z - ppos.z) <= 250.0f) {
+				if (!IsInCameraView(snapped, player)) {
 					spawnPos = snapped;
 					break;
 				}
@@ -318,6 +397,7 @@ namespace MM
 		}
 		messengerPhase_ = MessengerPhase::kLeaving;
 		messengerElapsed_ = 0.0f;
+		messengerFailCount_.erase(messengerSpouse_);
 		const RE::FormID msgID = messengerRef_;
 		Later(1000ms, [msgID]() {
 			if (auto* a = RE::TESForm::LookupByID<RE::Actor>(msgID); a && a->Is3DLoaded() && !a->IsDead()) {
@@ -348,9 +428,14 @@ namespace MM
 			? msg->GetPosition().GetDistance(a_player->GetPosition())
 			: 1e9f;
 
+		const bool loaded = msg && msg->Is3DLoaded();
+		const bool inView = loaded && !playerIndoors && IsInCameraView(msg->GetPosition(), a_player);
+
 		if (messengerPhase_ == MessengerPhase::kLeaving) {
-			if (!msg || !msg->Is3DLoaded() || playerIndoors || dist > 1100.0f || messengerElapsed_ >= kMessengerLeaveTimeout) {
-				logger::info("Despawning departing Temple of Mara messenger (dist={:.0f}, elapsed={:.0f}s)", dist, messengerElapsed_);
+			const bool outOfSightDone = !inView && (dist > 1100.0f || messengerElapsed_ >= 35.0f);
+			if (!msg || !loaded || playerIndoors || outOfSightDone || messengerElapsed_ >= kMessengerLeaveTimeout) {
+				logger::info("Despawning departing Temple of Mara messenger (dist={:.0f}, elapsed={:.0f}s, inView={})",
+					dist, messengerElapsed_, inView);
 				CleanupMessenger();
 			}
 			return;
@@ -360,7 +445,7 @@ namespace MM
 		auto it = std::ranges::find_if(debts_, [sp = messengerSpouse_](const DivorceDebt& d) { return d.spouse == sp; });
 		if (it == debts_.end() || !Config().divorcePenalties) {
 			// Debt was paid/cleared early or penalties turned off while approaching.
-			if (!msg || !msg->Is3DLoaded() || playerIndoors || dist > 1100.0f) {
+			if (!msg || !loaded || playerIndoors || (!inView && dist > 1100.0f)) {
 				CleanupMessenger();
 			} else {
 				if (auto* q = Forms::Get().messengerQuest) Papyrus::CallMethod(q, "Quest", "SetStage", 10);
@@ -371,18 +456,30 @@ namespace MM
 			return;
 		}
 
-		if (!msg || msg->IsDead() || !msg->Is3DLoaded() || playerIndoors || dist > 3500.0f) {
-			// Player left the area or messenger unloaded before greeting: reset debt to due so he can approach again later.
+		const bool loadTimedOut = !msg || (!loaded && messengerElapsed_ >= kMessengerLoadGrace);
+		if (loadTimedOut || (msg && msg->IsDead()) || playerIndoors || dist > 3500.0f) {
+			// Player left the area or messenger failed to load/was interrupted before greeting.
+			const RE::FormID sp = messengerSpouse_;
+			const int fails = ++messengerFailCount_[sp];
+			messengerCooldown_ = kMessengerRetryCooldown;
+			if (fails >= kMessengerMaxAttempts) {
+				logger::info("Temple of Mara messenger interrupted {}/{} times (loaded={}, indoors={}, dist={:.0f}); using direct delivery fallback",
+					fails, kMessengerMaxAttempts, loaded, playerIndoors, dist);
+				messengerFailCount_.erase(sp);
+				CleanupMessenger();
+				DeliverNoticeDirect(a_player, *it, "messenger exceeded retry cap");
+				return;
+			}
 			if (it->state == DivorceDebt::State::kCourierSent) {
 				it->state = DivorceDebt::State::kPendingCourier;
 			}
-			logger::info("Temple of Mara messenger interrupted before greeting (loaded={}, indoors={}, dist={:.0f}); will retry next time in town",
-				msg && msg->Is3DLoaded(), playerIndoors, dist);
+			logger::info("Temple of Mara messenger interrupted before greeting ({}/{}, loaded={}, indoors={}, dist={:.0f}); cooling down {:.0f}s",
+				fails, kMessengerMaxAttempts, loaded, playerIndoors, dist, kMessengerRetryCooldown);
 			CleanupMessenger();
 			return;
 		}
 
-		if (static_cast<int>(messengerElapsed_) % 15 == 0) {
+		if (loaded && static_cast<int>(messengerElapsed_) % 15 == 0) {
 			msg->EvaluatePackage(true, false);
 		}
 
@@ -390,6 +487,7 @@ namespace MM
 			!PlayerBusy() && !a_player->IsInCombat() && !Courtship::Get().IsWeddingActive()) {
 			logger::info("Temple of Mara messenger could not reach player after {:.0f}s (dist={:.0f}); using direct delivery fallback",
 				messengerElapsed_, dist);
+			messengerFailCount_.erase(messengerSpouse_);
 			CleanupMessenger();
 			DeliverNoticeDirect(a_player, *it, "messenger could not reach player");
 		}
@@ -401,6 +499,8 @@ namespace MM
 		popupOpen_ = false;
 		sffBlockedPrev_.clear();
 		sffRemindTicks_ = 0;
+		messengerCooldown_ = 0.0f;
+		messengerFailCount_.clear();
 		CleanupMessenger();
 		MigrateLegacyCourierChest();
 		const float now = GameDaysPassed();
@@ -484,6 +584,7 @@ namespace MM
 			const auto erasedDebt = std::erase_if(debts_, [a_ref](const DivorceDebt& d) { return d.spouse == a_ref; });
 			const auto erasedBlock = blockedExSpouses_.erase(a_ref);
 			sffBlockedPrev_.erase(a_ref);
+			messengerFailCount_.erase(a_ref);
 			if (wasCourierSent) RemoveNoticeFromCourierChest();
 			if (restoreFollower && f.potentialFollowerFaction) {
 				if (auto* ex = RE::TESForm::LookupByID<RE::Actor>(a_ref); ex && !ex->IsDead()) {
@@ -519,6 +620,8 @@ namespace MM
 			debts_.clear();
 			blockedExSpouses_.clear();
 			sffBlockedPrev_.clear();
+			messengerFailCount_.clear();
+			messengerCooldown_ = 0.0f;
 			pausedAtDay_ = -1.0f;
 			sffRemindTicks_ = 0;
 			popupOpen_ = false;
@@ -693,6 +796,7 @@ namespace MM
 			}
 
 			debts_.erase(it);
+			messengerFailCount_.erase(a_spouse);
 
 			if (prevState == DivorceDebt::State::kDefaulted) {
 				// Missed deadline (never refused): paying lifts the ban and restores pre-ban factions.
@@ -970,6 +1074,7 @@ namespace MM
 			const std::int32_t amount = it->amount;
 			if (it->state == DivorceDebt::State::kCourierSent) RemoveNoticeFromCourierChest();
 			debts_.erase(it);
+			messengerFailCount_.erase(id);
 			SyncGlobal();
 			cleared = true;
 
@@ -1069,6 +1174,10 @@ namespace MM
 			}
 		}
 
+		if (messengerCooldown_ > 0.0f) {
+			messengerCooldown_ = std::max(0.0f, messengerCooldown_ - 1.0f);
+		}
+
 		if (messengerPhase_ != MessengerPhase::kIdle) {
 			TickMessenger(player);
 		}
@@ -1100,9 +1209,15 @@ namespace MM
 		for (auto& d : debts_) {
 			switch (d.state) {
 			case DivorceDebt::State::kPendingCourier:
-				if (now >= d.triggerDay && messengerPhase_ == MessengerPhase::kIdle && !popupOpen_ &&
-				    IsSettlementOutdoorsSafe(player)) {
-					SpawnMessenger(d);
+				if (now >= d.triggerDay && messengerPhase_ == MessengerPhase::kIdle &&
+				    messengerCooldown_ <= 0.0f && !popupOpen_ && IsSettlementOutdoorsSafe(player)) {
+					if (!SpawnMessenger(d)) {
+						messengerCooldown_ = kMessengerRetryCooldown;
+						if (++messengerFailCount_[d.spouse] >= kMessengerMaxAttempts) {
+							messengerFailCount_.erase(d.spouse);
+							DeliverNoticeDirect(player, d, "messenger spawn failed");
+						}
+					}
 				}
 				break;
 			case DivorceDebt::State::kCourierSent:
@@ -1257,5 +1372,7 @@ namespace MM
 		leaveMarkerRef_ = 0;
 		messengerSpouse_ = 0;
 		messengerElapsed_ = 0.0f;
+		messengerCooldown_ = 0.0f;
+		messengerFailCount_.clear();
 	}
 }
