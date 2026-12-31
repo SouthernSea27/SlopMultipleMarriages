@@ -18,6 +18,10 @@ namespace
 	constexpr std::uint32_t kDivorceVersion = 3;
 
 	std::atomic<bool> g_inGame{ false };
+	std::atomic<bool> g_tickInFlight{ false };
+	std::chrono::steady_clock::time_point g_lastTickTime{};
+	bool g_hasLastTick{ false };
+	constexpr float kMaxTickDt = 2.0f;
 
 	void InitLog()
 	{
@@ -39,12 +43,31 @@ namespace
 			std::thread([]() {
 				while (true) {
 					std::this_thread::sleep_for(1s);
-					if (g_inGame) {
+					if (g_inGame && !g_tickInFlight.exchange(true, std::memory_order_acq_rel)) {
 						SKSE::GetTaskInterface()->AddTask([]() {
+							struct FlightGuard
+							{
+								~FlightGuard() { g_tickInFlight.store(false, std::memory_order_release); }
+							} guard;
 							if (!g_inGame) return;
+
+							const auto now = std::chrono::steady_clock::now();
+							float dt = 1.0f;
+							if (g_hasLastTick) {
+								dt = std::chrono::duration<float>(now - g_lastTickTime).count();
+							}
+							g_lastTickTime = now;
+							g_hasLastTick = true;
+
+							if (auto* ui = RE::UI::GetSingleton(); ui && ui->GameIsPaused()) {
+								dt = 0.0f;
+							} else {
+								dt = std::clamp(dt, 0.0f, kMaxTickDt);
+							}
+
 							MM::Spouses::Get().Update();
-							MM::Courtship::Get().Update();
-							MM::Divorce::Get().Update();
+							MM::Courtship::Get().Update(dt);
+							MM::Divorce::Get().Update(dt);
 						});
 					}
 				}
@@ -59,8 +82,20 @@ namespace
 		MM::Spouses::Get().ReapplyAll();
 		MM::Courtship::Get().OnGameLoaded();
 		MM::Divorce::Get().OnGameLoaded();
+		g_lastTickTime = std::chrono::steady_clock::now();
+		g_hasLastTick = true;
 		MM::Util::SetInGame(true);
 		g_inGame = true;
+
+		if (f.pluginLoaded && !f.missingOwnForms.empty()) {
+			const auto count = f.missingOwnForms.size();
+			MM::Util::Later(2000ms, [count]() {
+				const auto msg = fmt::format(
+					"Slop Multiple Marriages: {} plugin record(s) failed to load. Open F8 -> Tools for details.",
+					count);
+				RE::DebugNotification(msg.c_str());
+			});
+		}
 	}
 
 	void OnMessage(SKSE::MessagingInterface::Message* a_msg)
@@ -77,6 +112,7 @@ namespace
 			break;
 		case SKSE::MessagingInterface::kPreLoadGame:
 			g_inGame = false;
+			g_hasLastTick = false;
 			MM::Util::SetInGame(false);
 			MM::Util::BumpLoadGeneration();
 			MM::UI::ClearCrosshairSnapshot();
@@ -116,6 +152,7 @@ namespace
 	void OnRevert(SKSE::SerializationInterface*)
 	{
 		g_inGame = false;
+		g_hasLastTick = false;
 		MM::Util::SetInGame(false);
 		MM::Util::BumpLoadGeneration();
 		MM::Events::ResetClaims();

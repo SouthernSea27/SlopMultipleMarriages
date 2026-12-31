@@ -279,6 +279,7 @@ namespace MM::Forms
 
 		bool pluginLoaded{ false };
 		bool hearthFires{ false };
+		std::vector<std::string> missingOwnForms;
 
 		[[nodiscard]] const HomeData* GetHome(Home a_home) const
 		{

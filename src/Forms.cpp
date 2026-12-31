@@ -85,53 +85,58 @@ namespace MM::Forms
 			hf(Home::kHeljarchen, Hearth::House3Sandbox, Hearth::House3Sleep, Hearth::House3Loc);
 		}
 
+		r.missingOwnForms.clear();
 		if (!dh || !dh->LookupModByName(PluginName)) {
 			logger::error("{} is not loaded; dialogue and spouse factions are unavailable", PluginName);
 			r.pluginLoaded = false;
 			return false;
 		}
 
-		auto look = [&]<class T>(RE::FormID a_local) -> T* {
+		auto look = [&]<class T>(RE::FormID a_local, const char* a_name) -> T* {
 			auto* f = dh->LookupForm<T>(a_local, PluginName);
-			if (!f) logger::error("{}: form {:03X} missing or wrong type", PluginName, a_local);
+			if (!f) {
+				logger::error("{}: form {:03X} ({}) missing or wrong type", PluginName, a_local, a_name);
+				r.missingOwnForms.push_back(fmt::format("{} (0x{:03X})", a_name, a_local));
+			}
 			return f;
 		};
 		using namespace Local;
-		r.spouseFaction = look.template operator()<RE::TESFaction>(SpouseFaction);
-		r.mealReadyFaction = look.template operator()<RE::TESFaction>(MealReadyFaction);
-		r.incomeReadyFaction = look.template operator()<RE::TESFaction>(IncomeReadyFaction);
-		r.fianceFaction = look.template operator()<RE::TESFaction>(FianceFaction);
-		r.askedFaction = look.template operator()<RE::TESFaction>(AskedFaction);
-		r.newlywedFaction = look.template operator()<RE::TESFaction>(NewlywedFaction);
-		r.vanillaSpouseFaction = look.template operator()<RE::TESFaction>(VanillaSpouseFaction);
-		r.enabled = look.template operator()<RE::TESGlobal>(Enabled);
-		r.hasFiance = look.template operator()<RE::TESGlobal>(HasFiance);
-		r.scheduled = look.template operator()<RE::TESGlobal>(Scheduled);
-		r.canRemarry = look.template operator()<RE::TESGlobal>(CanRemarry);
-		r.price = look.template operator()<RE::TESGlobal>(Price);
-		r.permission = look.template operator()<RE::TESGlobal>(Permission);
-		r.hasAnnulmentDebt = look.template operator()<RE::TESGlobal>(HasAnnulmentDebt);
-		for (std::uint32_t i = 0; i < r.ownHouse.size(); ++i) r.ownHouse[i] = look.template operator()<RE::TESGlobal>(OwnBreezehome + i);
-		r.courtQuest = look.template operator()<RE::TESQuest>(CourtQuest);
-		r.weddingScene = look.template operator()<RE::BGSScene>(WeddingScene);
-		r.officiantTravelPkg = look.template operator()<RE::TESPackage>(OfficiantTravelPkg);
-		r.loverTravelPkg = look.template operator()<RE::TESPackage>(LoverTravelPkg);
-		r.forceGreetPkg = look.template operator()<RE::TESPackage>(ForceGreetPkg);
-		r.guestSitAPkg = look.template operator()<RE::TESPackage>(GuestSitAPkg);
-		r.guestSitBPkg = look.template operator()<RE::TESPackage>(GuestSitBPkg);
-		r.guestStandAPkg = look.template operator()<RE::TESPackage>(GuestStandAPkg);
-		r.guestStandBPkg = look.template operator()<RE::TESPackage>(GuestStandBPkg);
-		r.followerWaitPkg = look.template operator()<RE::TESPackage>(FollowerWaitPkg);
-		r.venuePower = look.template operator()<RE::SpellItem>(VenuePower);
-		r.annulmentNote = look.template operator()<RE::TESBoundObject>(AnnulmentNote);
-		r.thugContract = look.template operator()<RE::TESBoundObject>(ThugContract);
-		r.messengerNPC = look.template operator()<RE::TESNPC>(MessengerNPC);
-		r.messengerQuest = look.template operator()<RE::TESQuest>(MessengerQuest);
-		r.messengerForceGreetPkg = look.template operator()<RE::TESPackage>(MessengerForceGreetPkg);
-		r.messengerLeavePkg = look.template operator()<RE::TESPackage>(MessengerLeavePkg);
-		r.stayHere = look.template operator()<RE::TESPackage>(SandboxHere);
-		r.guestFaction = look.template operator()<RE::TESFaction>(GuestFaction);
-		r.weddingQuest = look.template operator()<RE::TESQuest>(WeddingQuest);
+		r.spouseFaction = look.template operator()<RE::TESFaction>(SpouseFaction, "SpouseFaction");
+		r.mealReadyFaction = look.template operator()<RE::TESFaction>(MealReadyFaction, "MealReadyFaction");
+		r.incomeReadyFaction = look.template operator()<RE::TESFaction>(IncomeReadyFaction, "IncomeReadyFaction");
+		r.fianceFaction = look.template operator()<RE::TESFaction>(FianceFaction, "FianceFaction");
+		r.askedFaction = look.template operator()<RE::TESFaction>(AskedFaction, "AskedFaction");
+		r.newlywedFaction = look.template operator()<RE::TESFaction>(NewlywedFaction, "NewlywedFaction");
+		r.vanillaSpouseFaction = look.template operator()<RE::TESFaction>(VanillaSpouseFaction, "VanillaSpouseFaction");
+		r.enabled = look.template operator()<RE::TESGlobal>(Enabled, "Enabled");
+		r.hasFiance = look.template operator()<RE::TESGlobal>(HasFiance, "HasFiance");
+		r.scheduled = look.template operator()<RE::TESGlobal>(Scheduled, "Scheduled");
+		r.canRemarry = look.template operator()<RE::TESGlobal>(CanRemarry, "CanRemarry");
+		r.price = look.template operator()<RE::TESGlobal>(Price, "Price");
+		r.permission = look.template operator()<RE::TESGlobal>(Permission, "Permission");
+		r.hasAnnulmentDebt = look.template operator()<RE::TESGlobal>(HasAnnulmentDebt, "HasAnnulmentDebt");
+		constexpr const char* kHouseNames[5] = { "OwnBreezehome", "OwnHoneyside", "OwnProudspire", "OwnVlindrel", "OwnHjerim" };
+		for (std::uint32_t i = 0; i < r.ownHouse.size(); ++i) r.ownHouse[i] = look.template operator()<RE::TESGlobal>(OwnBreezehome + i, kHouseNames[i]);
+		r.courtQuest = look.template operator()<RE::TESQuest>(CourtQuest, "CourtQuest");
+		r.weddingScene = look.template operator()<RE::BGSScene>(WeddingScene, "WeddingScene");
+		r.officiantTravelPkg = look.template operator()<RE::TESPackage>(OfficiantTravelPkg, "OfficiantTravelPkg");
+		r.loverTravelPkg = look.template operator()<RE::TESPackage>(LoverTravelPkg, "LoverTravelPkg");
+		r.forceGreetPkg = look.template operator()<RE::TESPackage>(ForceGreetPkg, "ForceGreetPkg");
+		r.guestSitAPkg = look.template operator()<RE::TESPackage>(GuestSitAPkg, "GuestSitAPkg");
+		r.guestSitBPkg = look.template operator()<RE::TESPackage>(GuestSitBPkg, "GuestSitBPkg");
+		r.guestStandAPkg = look.template operator()<RE::TESPackage>(GuestStandAPkg, "GuestStandAPkg");
+		r.guestStandBPkg = look.template operator()<RE::TESPackage>(GuestStandBPkg, "GuestStandBPkg");
+		r.followerWaitPkg = look.template operator()<RE::TESPackage>(FollowerWaitPkg, "FollowerWaitPkg");
+		r.venuePower = look.template operator()<RE::SpellItem>(VenuePower, "VenuePower");
+		r.annulmentNote = look.template operator()<RE::TESObjectBOOK>(AnnulmentNote, "AnnulmentNote");
+		r.thugContract = look.template operator()<RE::TESObjectBOOK>(ThugContract, "ThugContract");
+		r.messengerNPC = look.template operator()<RE::TESNPC>(MessengerNPC, "MessengerNPC");
+		r.messengerQuest = look.template operator()<RE::TESQuest>(MessengerQuest, "MessengerQuest");
+		r.messengerForceGreetPkg = look.template operator()<RE::TESPackage>(MessengerForceGreetPkg, "MessengerForceGreetPkg");
+		r.messengerLeavePkg = look.template operator()<RE::TESPackage>(MessengerLeavePkg, "MessengerLeavePkg");
+		r.stayHere = look.template operator()<RE::TESPackage>(SandboxHere, "SandboxHere");
+		r.guestFaction = look.template operator()<RE::TESFaction>(GuestFaction, "GuestFaction");
+		r.weddingQuest = look.template operator()<RE::TESQuest>(WeddingQuest, "WeddingQuest");
 		r.fileBase = dh->LookupFormID(SpouseFaction, PluginName) & ~0xFFFu;
 
 		r.pluginLoaded = r.spouseFaction != nullptr;

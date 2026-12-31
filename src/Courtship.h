@@ -57,7 +57,7 @@ namespace MM
 		// game thread
 		void OnDataLoaded();
 		void OnGameLoaded();
-		void Update();                                         // 1 s tick
+		void Update(float a_dt = 1.0f);                        // 1 s tick
 		void OnInfo(RE::Actor* a_speaker, RE::FormID a_localInfo);
 		void OnSpellCast(RE::FormID a_spell);
 		void OnReceptionSpouseMoved(RE::FormID a_spouse);

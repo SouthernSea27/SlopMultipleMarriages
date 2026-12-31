@@ -366,7 +366,9 @@ namespace MM
 		if (stage_ == Stage::kGathering || stage_ == Stage::kCeremony) {
 			stage_ = Stage::kArranged;
 			Scene("Stop");
+			QuestStage(Forms::Stage::Arranged);
 			ReleaseFollowerBehavior();
+			ReleaseGuestPackages();
 		} else if (stage_ == Stage::kReception) {
 			EndReception();
 		} else if (stage_ == Stage::kNone && f.weddingQuest && Running(f.weddingQuest)) {
@@ -1814,6 +1816,20 @@ namespace MM
 			CleanupGroundMarkers(true, std::move(sittersToReeval));
 		}
 		if (haveVenue) {
+			std::unordered_set<RE::FormID> evictedFromPrayer;
+			for (auto id : guests_) {
+				auto* g = Ref(id);
+				if (!g || g->IsDead() || g->IsDisabled()) continue;
+				if (auto* furn = OccupiedFurniture(g)) {
+					auto* base = furn->GetBaseObject();
+					const RE::FormID furnBase = base ? base->GetFormID() : 0;
+					if (furnBase && Forms::IsPrayerMarker(furnBase)) {
+						evictedFromPrayer.insert(id);
+						logger::info("BeginGathering: guest {} is using prayer marker {:08X} (base {:08X}); evicting immediately",
+							RefLabel(g), furn->GetFormID(), furnBase);
+					}
+				}
+			}
 			DisablePrayerMarkersNear(m);
 			const auto sitters = ActiveSitters();
 			const auto optSeats = Guests::FindReachableFreeSeats(m[3], m[4], kGuestSitRadius, sitters, false);
@@ -1881,13 +1897,14 @@ namespace MM
 					deferredPlace_.insert(id);
 					continue;
 				}
+				const bool wasOnPrayer = evictedFromPrayer.contains(id);
 				const bool alreadySeatedHere = IsSeatedOnValidSeat(g) &&
 					std::min(Dist(g, m[3]), Dist(g, m[4])) < kGuestArrived;
 				// Dinya and Briehl have their own reserved seats in the Temple of Mara.
 				const bool templePriestInTemple = venue_ == 0 &&
 					(id == Forms::Vanilla::DinyaRef || id == Forms::Vanilla::BriehlRef) &&
 					g->GetParentCell() == venueCell;
-				if (!alreadySeatedHere && !templePriestInTemple) {
+				if (!alreadySeatedHere && (!templePriestInTemple || wasOnPrayer)) {
 					auto* side = IsGuestSideA(gi) ? m[3] : m[4];
 					const RE::NiPoint3 origin = side->GetPosition();
 					RE::NiPoint3 dest = origin;
@@ -1930,16 +1947,19 @@ namespace MM
 							}
 						}
 					}
-					if (g->GetParentCell() != venueCell) {
+					if (wasOnPrayer || g->GetParentCell() != venueCell) {
 						g->MoveTo(side);
 					}
 					if (venueCell && venueCell->IsAttached() && pickedSpot) {
 						g->SetPosition(dest, true);
 						usedSpots.push_back(dest);
 					}
+					if (wasOnPrayer) {
+						g->NotifyAnimationGraph("IdleForceDefaultState");
+					}
 					++placedGuests;
 				}
-				g->EvaluatePackage(true, false);
+				g->EvaluatePackage(true, wasOnPrayer);
 				Native::EvaluateSoon(g->GetFormID());
 			}
 			for (auto id : sitters) Native::EvaluateSoon(id);
@@ -2036,6 +2056,17 @@ namespace MM
 		ReleaseFollowerBehavior();
 		ReleaseGuestPackages();
 		RestorePrayerMarkers();
+		const auto guestIds = guests_;
+		for (auto id : guestIds) {
+			Native::EvaluateSoon(id);
+		}
+		Later(500ms, [guestIds]() {
+			for (auto id : guestIds) {
+				if (auto* a = Ref(id); a && !a->IsDead()) {
+					a->EvaluatePackage(true, false);
+				}
+			}
+		});
 		if (auto* off = Officiant(); off && Spouses::Get().IsSpouse(off->GetFormID())) {
 			strippedHomeSpouses_.insert(off->GetFormID());
 		}
@@ -2043,7 +2074,7 @@ namespace MM
 			if (Spouses::Get().IsSpouse(id)) Spouses::Get().ApplyHomeFor(id);
 		}
 		strippedHomeSpouses_.clear();
-		// Keep ground markers until the next gathering (sit packages remain valid at stage 10).
+		// Keep ground markers until the next gathering (guests are released from stage-20 packages while at stage 10).
 		guestLastPos_.clear();
 		guestStuckTicks_.clear();
 		helpSitterState_.clear();
@@ -2560,10 +2591,15 @@ namespace MM
 		Notify("Amulet of Mara added to your inventory.");
 	}
 
-	void Courtship::Update()
+	void Courtship::Update(float a_dt)
 	{
 		std::scoped_lock l(lock_);
 		auto* player = RE::PlayerCharacter::GetSingleton();
+		const float dt = std::clamp(a_dt, 0.0f, 2.0f);
+		auto crossedInterval = [](float a_prev, float a_cur, float a_interval) {
+			return a_cur > a_prev &&
+			       static_cast<int>(a_prev / a_interval) != static_cast<int>(a_cur / a_interval);
+		};
 
 		if (fiance_) {
 			auto* a = Ref(fiance_);
@@ -2577,7 +2613,7 @@ namespace MM
 		RetryPendingOrbCleanup();
 		RetryPendingPrayerRestore();
 		if (!previewOrbs_.empty()) {
-			previewTimer_ -= 1.0f;
+			previewTimer_ -= dt;
 			bool leftPreview = !player;
 			if (player) {
 				if (previewIsInterior_) {
@@ -2600,7 +2636,7 @@ namespace MM
 		std::array<RE::TESObjectREFR*, 6> m{};
 		if (!ResolveVenue(venue_, m)) {
 			if (stage_ == Stage::kReception) {
-				receptionTime_ += 1.0f;
+				receptionTime_ += dt;
 				if (!closingSpeechDone_ && receptionTime_ >= 12.0f) {
 					closingSpeechDone_ = true;
 					Scene("Stop");
@@ -2650,7 +2686,7 @@ namespace MM
 					break;
 				}
 				const bool playerClose = isInteriorVenue || playerDist < kStartDistance;
-				waited_ += 1.0f;
+				waited_ += dt;
 				if (!deferredPlace_.empty()) {
 					PlaceDeferredParty(m);
 				}
@@ -2664,18 +2700,19 @@ namespace MM
 							Notify("Your wedding is ready. Step up to the altar to begin the ceremony.");
 						}
 					}
-					sitterClock_ += 1.0f;
-					if (static_cast<int>(sitterClock_) % 2 == 0) {
+					const float prevSitterClock = sitterClock_;
+					sitterClock_ += dt;
+					if (crossedInterval(prevSitterClock, sitterClock_, 2.0f)) {
 						// Catch active followers who finished transitioning through the load door after BeginGathering().
 						ApplyFollowerBehavior(m, false);
 					}
-					if (static_cast<int>(sitterClock_) % 5 == 0) {
+					if (crossedInterval(prevSitterClock, sitterClock_, 5.0f)) {
 						SpreadJammedGuests(m);
 					}
-					if (static_cast<int>(sitterClock_) % 3 == 0) {
+					if (crossedInterval(prevSitterClock, sitterClock_, 3.0f)) {
 						HelpUnseatedSitters(m);
 					}
-					if (static_cast<int>(sitterClock_) % 10 == 0) {
+					if (crossedInterval(prevSitterClock, sitterClock_, 10.0f)) {
 						LogUnseatedSitters(m, "gathering");
 					}
 				}
@@ -2733,7 +2770,7 @@ namespace MM
 							}
 							StartCeremony();
 						} else {
-							altarWait_ += 1.0f;
+							altarWait_ += dt;
 							if (!offReady && off && !off->IsDead() && !off->IsInCombat() && off != dialogueSpeaker && Dist(off, m[1]) >= kInPlace) {
 								off->MoveTo(m[1]);
 								off->EvaluatePackage(true, false);
@@ -2779,99 +2816,105 @@ namespace MM
 			}
 			break;
 		case Stage::kCeremony:
-			ceremonyTime_ += 1.0f;
-			sitterClock_ += 1.0f;
-			if (playerDist > leaveDist) {
-				PutOff("player left during the ceremony");
-				break;
-			}
-			if (!deferredPlace_.empty()) {
-				PlaceDeferredParty(m);
-			}
-			if (static_cast<int>(ceremonyTime_) % 3 == 0) {
-				ApplyFollowerBehavior(m, false);
-			}
-			if (static_cast<int>(ceremonyTime_) % 4 == 0) {
-				HelpUnseatedSitters(m);
-			}
-			if (static_cast<int>(ceremonyTime_) % 10 == 0) {
-				LogUnseatedSitters(m, "ceremony");
-			}
-			if (static_cast<int>(ceremonyTime_) % 4 == 0 && !PlayerBusy()) {
-				auto* officiant = Officiant();
-				auto* lover = Fiance();
-				const bool atVows = officiant && (officiant->GetCurrentPackage() == Forms::Get().forceGreetPkg || ceremonyTime_ >= 70.0f);
-				// Prevent officiant or fiancé from wandering/walking out of the venue during the ceremony speech.
-				if (!atVows && officiant && !officiant->IsDead() && Dist(officiant, m[1]) > 350.0f) {
-					officiant->MoveTo(m[1]);
-					officiant->EvaluatePackage(true, false);
-					logger::info("Returned drifting officiant {} to altar marker", RefLabel(officiant));
+			{
+				const float prevCeremonyTime = ceremonyTime_;
+				ceremonyTime_ += dt;
+				sitterClock_ += dt;
+				if (playerDist > leaveDist) {
+					PutOff("player left during the ceremony");
+					break;
 				}
-				if (lover && !lover->IsDead() && Dist(lover, m[2]) > 350.0f) {
-					lover->MoveTo(m[2]);
-					lover->EvaluatePackage(true, false);
-					logger::info("Returned drifting fiancé {} to altar marker", RefLabel(lover));
+				if (!deferredPlace_.empty()) {
+					PlaceDeferredParty(m);
 				}
-				if (atVows && officiant->Is3DLoaded() && !officiant->IsDead() && Dist(officiant, player) > 220.0f) {
-					const auto curPos = officiant->GetPosition();
-					if (officiantStuckTicks_ > 0 && curPos.GetDistance(officiantLastPos_) < 15.0f) {
-						++officiantStuckTicks_;
-					} else {
-						officiantStuckTicks_ = 1;
-					}
-					officiantLastPos_ = curPos;
-					if (officiantStuckTicks_ >= 3) {
-						officiantStuckTicks_ = 0;
-						auto* cell = player->GetParentCell();
-						const float a = player->GetAngleZ();
-						const RE::NiPoint3 fwd{ std::sin(a), std::cos(a), 0.0f };
-						const RE::NiPoint3 ppos = player->GetPosition();
-						const RE::NiPoint3 desired = ppos + fwd * 110.0f;
-						RE::NiPoint3 snapped = cell ? SnapToGround(cell, ppos, desired) : desired;
-						if (std::abs(snapped.z - ppos.z) > kMaxGroundHeightDelta) {
-							snapped = m[1]->GetPosition();
-						}
-						officiant->SetPosition(snapped, true);
+				if (crossedInterval(prevCeremonyTime, ceremonyTime_, 3.0f)) {
+					ApplyFollowerBehavior(m, false);
+				}
+				if (crossedInterval(prevCeremonyTime, ceremonyTime_, 4.0f)) {
+					HelpUnseatedSitters(m);
+				}
+				if (crossedInterval(prevCeremonyTime, ceremonyTime_, 10.0f)) {
+					LogUnseatedSitters(m, "ceremony");
+				}
+				if (crossedInterval(prevCeremonyTime, ceremonyTime_, 4.0f) && !PlayerBusy()) {
+					auto* officiant = Officiant();
+					auto* lover = Fiance();
+					const bool atVows = officiant && (officiant->GetCurrentPackage() == Forms::Get().forceGreetPkg || ceremonyTime_ >= 70.0f);
+					// Prevent officiant or fiancé from wandering/walking out of the venue during the ceremony speech.
+					if (!atVows && officiant && !officiant->IsDead() && Dist(officiant, m[1]) > 350.0f) {
+						officiant->MoveTo(m[1]);
 						officiant->EvaluatePackage(true, false);
-						logger::info("Rescued stuck officiant {} near player for ceremony ForceGreet", RefLabel(officiant));
+						logger::info("Returned drifting officiant {} to altar marker", RefLabel(officiant));
 					}
-				} else {
-					officiantStuckTicks_ = 0;
+					if (lover && !lover->IsDead() && Dist(lover, m[2]) > 350.0f) {
+						lover->MoveTo(m[2]);
+						lover->EvaluatePackage(true, false);
+						logger::info("Returned drifting fiancé {} to altar marker", RefLabel(lover));
+					}
+					if (atVows && officiant->Is3DLoaded() && !officiant->IsDead() && Dist(officiant, player) > 220.0f) {
+						const auto curPos = officiant->GetPosition();
+						if (officiantStuckTicks_ > 0 && curPos.GetDistance(officiantLastPos_) < 15.0f) {
+							++officiantStuckTicks_;
+						} else {
+							officiantStuckTicks_ = 1;
+						}
+						officiantLastPos_ = curPos;
+						if (officiantStuckTicks_ >= 3) {
+							officiantStuckTicks_ = 0;
+							auto* cell = player->GetParentCell();
+							const float a = player->GetAngleZ();
+							const RE::NiPoint3 fwd{ std::sin(a), std::cos(a), 0.0f };
+							const RE::NiPoint3 ppos = player->GetPosition();
+							const RE::NiPoint3 desired = ppos + fwd * 110.0f;
+							RE::NiPoint3 snapped = cell ? SnapToGround(cell, ppos, desired) : desired;
+							if (std::abs(snapped.z - ppos.z) > kMaxGroundHeightDelta) {
+								snapped = m[1]->GetPosition();
+							}
+							officiant->SetPosition(snapped, true);
+							officiant->EvaluatePackage(true, false);
+							logger::info("Rescued stuck officiant {} near player for ceremony ForceGreet", RefLabel(officiant));
+						}
+					} else {
+						officiantStuckTicks_ = 0;
+					}
 				}
 			}
 			break;
 		case Stage::kReception:
-			receptionTime_ += 1.0f;
-			sitterClock_ += 1.0f;
-			if (static_cast<int>(receptionTime_) % 3 == 0) {
-				ApplyFollowerBehavior(m, false);
-			}
-			if (static_cast<int>(receptionTime_) % 4 == 0) {
-				HelpUnseatedSitters(m);
-			}
-			if (static_cast<int>(receptionTime_) % 10 == 0) {
-				LogUnseatedSitters(m, "reception");
-			}
-			if (!receptionCelebrated_ && receptionTime_ >= 3.0f && !PlayerBusy()) {
-				receptionCelebrated_ = true;
-				const auto& idles = Forms::Get().cheerIdles;
-				if (!idles.empty()) {
-					std::size_t idx = 0;
-					for (auto id : guests_) {
-						auto* g = Ref(id);
-						if (!g || !g->Is3DLoaded() || g->IsDead() || Dist(g, player) > 1500.0f) continue;
-						auto* st = g->AsActorState();
-						if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) continue;
-						Papyrus::CallMethod(g, "Actor", "PlayIdle", idles[idx++ % idles.size()]);
+			{
+				const float prevReceptionTime = receptionTime_;
+				receptionTime_ += dt;
+				sitterClock_ += dt;
+				if (crossedInterval(prevReceptionTime, receptionTime_, 3.0f)) {
+					ApplyFollowerBehavior(m, false);
+				}
+				if (crossedInterval(prevReceptionTime, receptionTime_, 4.0f)) {
+					HelpUnseatedSitters(m);
+				}
+				if (crossedInterval(prevReceptionTime, receptionTime_, 10.0f)) {
+					LogUnseatedSitters(m, "reception");
+				}
+				if (!receptionCelebrated_ && receptionTime_ >= 3.0f && !PlayerBusy()) {
+					receptionCelebrated_ = true;
+					const auto& idles = Forms::Get().cheerIdles;
+					if (!idles.empty()) {
+						std::size_t idx = 0;
+						for (auto id : guests_) {
+							auto* g = Ref(id);
+							if (!g || !g->Is3DLoaded() || g->IsDead() || Dist(g, player) > 1500.0f) continue;
+							auto* st = g->AsActorState();
+							if (st && st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) continue;
+							Papyrus::CallMethod(g, "Actor", "PlayIdle", idles[idx++ % idles.size()]);
+						}
 					}
 				}
-			}
-			if (!closingSpeechDone_ && receptionTime_ >= 12.0f) {
-				closingSpeechDone_ = true;
-				Scene("Stop");
-			}
-			if (playerDist > leaveDist) {
-				EndReception();
+				if (!closingSpeechDone_ && receptionTime_ >= 12.0f) {
+					closingSpeechDone_ = true;
+					Scene("Stop");
+				}
+				if (playerDist > leaveDist) {
+					EndReception();
+				}
 			}
 			break;
 		default:

@@ -434,7 +434,7 @@ def build_dialogue(vm, voice_rows, info_map, topic_map):
     dial_items.append(Group(ID["DIAL_MessengerGreet"], 7, [
         simple_info(ID["INFO_MessengerGreet"],
                     "Blessings of Mara. I have an official notice of marital annulment from the Temple of Mara.",
-                    msg_conds, enam=0x0001)]))
+                    msg_conds, enam=0x0081)]))  # Goodbye (0x0001) | Force Subtitle (0x0080)
     info_map.append((ID["INFO_MessengerGreet"] & 0xFFF, "MessengerGreet"))
     topic_map.append((ID["DIAL_MessengerGreet"] & 0xFFF, "MessengerGreet"))
     dlbr.append(Record("DLBR", ID["DLBR_Messenger"], [
@@ -452,7 +452,7 @@ PKDT_SPEED_RUN = 2                   # RE::PACKAGE_DATA::PreferredSpeed::kRun
 
 def make_package(vm, name, edid, pldt=None, stage_conds=False, quest=True, topic=None, calm_sandbox=False,
                  keep_married_end=False, forcegreet_radius=None, lock_interrupts=False, preferred_speed=None,
-                 custom_quest=None, custom_conds=None):
+                 custom_quest=None, custom_conds=None, min_stage=None):
     pairs = subs_of(vm["packages"][name])
     unams = [b[0] for st, b in pairs if st == "UNAM" and len(b) == 1]
     calm_overrides = {
@@ -494,6 +494,8 @@ def make_package(vm, name, edid, pldt=None, stage_conds=False, quest=True, topic
                 val = struct.unpack_from("<f", c, 4)[0]
                 if not keep_married_end and func == F_GetStage and op == LT and val == 100.0:
                     struct.pack_into("<f", c, 4, float(ST_DONE))
+                if min_stage is not None and func == F_GetStage and op == GE and val == 10.0:
+                    struct.pack_into("<f", c, 4, float(min_stage))
             out.append((st, bytes(c)))
             continue
         if st == "QNAM":
@@ -534,8 +536,9 @@ def make_package(vm, name, edid, pldt=None, stage_conds=False, quest=True, topic
         ins = next(i for i, (st, _) in enumerate(out) if st == "PKCU")
         out[ins:ins] = [("CTDA", cb) for cb in custom_conds]
     if stage_conds:
+        start_stage = min_stage if min_stage is not None else ST_ARRANGED
         ins = next(i for i, (st, _) in enumerate(out) if st == "PKCU")
-        out[ins:ins] = [("CTDA", ctda(F_GetStage, ID["QUST_Wed"], GE, float(ST_ARRANGED))),
+        out[ins:ins] = [("CTDA", ctda(F_GetStage, ID["QUST_Wed"], GE, float(start_stage))),
                         ("CTDA", ctda(F_GetStage, ID["QUST_Wed"], LT, float(ST_DONE)))]
     if custom_quest is not None:
         ins = next(i for i, (st, _) in enumerate(out) if st == "PKCU")
@@ -559,11 +562,11 @@ def build_packages(vm, topic_ids):
         Record("PACK", ID["PACK_LoverScene"], make_package(vm, "LoverTravel", "SMMLoverSceneTravel", (ALIAS_LOC, A_LOVER_MARK, 0))),
         Record("PACK", ID["PACK_PlayerTravel"], make_package(vm, "PlayerTravel", "SMMPlayerTravel", (ALIAS_LOC, A_PLAYER_SPOT, 0))),
         Record("PACK", ID["PACK_ForceGreet"], make_package(vm, "ForceGreet", "SMMOfficiantForceGreet", None, quest=False, topic=vows, forcegreet_radius=450)),
-        Record("PACK", ID["PACK_GuestA"], make_package(vm, "GuestSitA", "SMMGuestSitA", (ALIAS_LOC, A_SIDE_A, 450), lock_interrupts=True, preferred_speed=PKDT_SPEED_RUN)),
-        Record("PACK", ID["PACK_GuestB"], make_package(vm, "GuestSitB", "SMMGuestSitB", (ALIAS_LOC, A_SIDE_B, 450), lock_interrupts=True, preferred_speed=PKDT_SPEED_RUN)),
-        Record("PACK", ID["PACK_GuestStandA"], make_package(vm, "Sandbox", "SMMGuestStandA", (ALIAS_LOC, A_SIDE_A, 180), stage_conds=True, calm_sandbox=True, lock_interrupts=True)),
-        Record("PACK", ID["PACK_GuestStandB"], make_package(vm, "Sandbox", "SMMGuestStandB", (ALIAS_LOC, A_SIDE_B, 180), stage_conds=True, calm_sandbox=True, lock_interrupts=True)),
-        Record("PACK", ID["PACK_FollowerWait"], make_package(vm, "Sandbox", "SMMFollowerWait", (NEAR_SELF, 0, 120), stage_conds=True, calm_sandbox=True, lock_interrupts=True)),
+        Record("PACK", ID["PACK_GuestA"], make_package(vm, "GuestSitA", "SMMGuestSitA", (ALIAS_LOC, A_SIDE_A, 450), lock_interrupts=True, preferred_speed=PKDT_SPEED_RUN, min_stage=ST_DAY)),
+        Record("PACK", ID["PACK_GuestB"], make_package(vm, "GuestSitB", "SMMGuestSitB", (ALIAS_LOC, A_SIDE_B, 450), lock_interrupts=True, preferred_speed=PKDT_SPEED_RUN, min_stage=ST_DAY)),
+        Record("PACK", ID["PACK_GuestStandA"], make_package(vm, "Sandbox", "SMMGuestStandA", (ALIAS_LOC, A_SIDE_A, 180), stage_conds=True, calm_sandbox=True, lock_interrupts=True, min_stage=ST_DAY)),
+        Record("PACK", ID["PACK_GuestStandB"], make_package(vm, "Sandbox", "SMMGuestStandB", (ALIAS_LOC, A_SIDE_B, 180), stage_conds=True, calm_sandbox=True, lock_interrupts=True, min_stage=ST_DAY)),
+        Record("PACK", ID["PACK_FollowerWait"], make_package(vm, "Sandbox", "SMMFollowerWait", (NEAR_SELF, 0, 120), stage_conds=True, calm_sandbox=True, lock_interrupts=True, min_stage=ST_DAY)),
         Record("PACK", ID["PACK_MessengerFG"], make_package(
             vm, "ForceGreet", "SMMMessengerFG", None, quest=False, topic=ID["DIAL_MessengerGreet"],
             forcegreet_radius=2200, lock_interrupts=True, preferred_speed=PKDT_SPEED_RUN,

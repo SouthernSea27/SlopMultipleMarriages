@@ -30,7 +30,7 @@ namespace MM
 		static Divorce& Get();
 
 		// game thread
-		void Update();                                                   // 1 s tick
+		void Update(float a_dt = 1.0f);                                  // 1 s tick
 		void OnGameLoaded();
 		void OnDivorced(RE::Actor* a_actor, const std::string& a_name);  // called from Spouses::Divorce
 		void OnRemarried(RE::FormID a_ref);                              // called when remarrying someone with an open debt
@@ -74,8 +74,9 @@ namespace MM
 		};
 
 		void MigrateLegacyCourierChest();
+		void DeliverNoticeDirect(RE::PlayerCharacter* a_player, DivorceDebt& a_d, const char* a_reason);
 		SpawnResult SpawnMessenger(DivorceDebt& a_d);
-		void TickMessenger(RE::PlayerCharacter* a_player);
+		void TickMessenger(RE::PlayerCharacter* a_player, float a_dt);
 		void CleanupMessenger();
 
 		enum class MessengerPhase : std::int32_t
@@ -93,12 +94,18 @@ namespace MM
 		float                              pausedAtDay_{ -1.0f };
 		int                                sffRemindTicks_{ 0 };
 		bool                               popupOpen_{ false };
+		RE::FormID                         pendingPopupSpouse_{ 0 };
 		MessengerPhase                     messengerPhase_{ MessengerPhase::kIdle };
 		RE::FormID                         messengerRef_{ 0 };
 		RE::FormID                         leaveMarkerRef_{ 0 };
 		RE::FormID                         messengerSpouse_{ 0 };
 		float                              messengerElapsed_{ 0.0f };
 		float                              messengerCooldown_{ 0.0f };
+		float                              messengerReevalAccum_{ 0.0f };
+		bool                               messengerLeaveApplied_{ false };
+		float                              messengerLeaveRetryAccum_{ 0.0f };
+		RE::NiPoint3                       messengerLeaveLastPos_{};
+		bool                               messengerLeaveHasPos_{ false };
 		std::unordered_map<RE::FormID, int> messengerFailCount_;
 	};
 }

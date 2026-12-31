@@ -1178,6 +1178,14 @@ namespace MM::UI
 			if (!f.pluginLoaded) {
 				TextColored(kRed, "MISSING: SlopMultipleMarriages.esp - enable it in your load order (dialogue and spouse factions).");
 			}
+			if (f.pluginLoaded && !f.missingOwnForms.empty()) {
+				TextColored(kRed, "WARNING: %zu record(s) failed to resolve in SlopMultipleMarriages.esp (check ESP version / load order):", f.missingOwnForms.size());
+				Indent(em * 1.0f);
+				for (const auto& name : f.missingOwnForms) {
+					TextColored(kYellow, "- %s", name.c_str());
+				}
+				Unindent(em * 1.0f);
+			}
 			if (!st.papyrusUtil) {
 				TextColored(kRed, "MISSING: PapyrusUtil - needed to send spouses to a house.");
 			}
@@ -1488,16 +1496,17 @@ namespace MM::UI
 			const auto st = Courtship::Get().Status();
 			const auto& f = Forms::Get();
 			const auto conflictCount = std::ranges::count_if(Compat::Findings(), [](const Compat::Finding& x) { return x.severity >= 2; });
+			const bool missingOwnRecords = f.pluginLoaded && !f.missingOwnForms.empty();
 			const bool missingRequired = !f.pluginLoaded || !st.papyrusUtil;
 
 			if (!a_state.autoTabChecked) {
 				a_state.autoTabChecked = true;
-				if (missingRequired || conflictCount > 0) {
+				if (missingRequired || missingOwnRecords || conflictCount > 0) {
 					a_state.openTab = kTabTools;
 				}
 			}
 
-			// Required-item missing banner above tab bar on every tab
+			// Required-item / missing own-records warning banner above tab bar on every tab
 			if (missingRequired) {
 				std::string missing;
 				if (!f.pluginLoaded) missing += "SlopMultipleMarriages.esp";
@@ -1508,6 +1517,14 @@ namespace MM::UI
 				TextColored(kRed, "Missing: %s", missing.c_str());
 				SameLine();
 				if (SmallButton("Show")) {
+					a_state.openTab = kTabTools;
+				}
+				Spacing();
+			}
+			if (missingOwnRecords) {
+				TextColored(kRed, "Warning: %zu plugin record(s) failed to load from SlopMultipleMarriages.esp", f.missingOwnForms.size());
+				SameLine();
+				if (SmallButton("Details##missing_own")) {
 					a_state.openTab = kTabTools;
 				}
 				Spacing();
