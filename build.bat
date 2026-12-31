@@ -43,6 +43,9 @@ if not exist "%VOICE_BSA%" (
   >> build.log echo Voice archive not found: %VOICE_BSA%
   goto fail
 )
+>> build.log echo === sync README version ^(%VER%^) ===
+%PY% -c "import re, sys; p='README.md'; s=open(p,'rb').read().decode('utf-8'); n=re.sub(r'^(# Slop Multiple Marriages )[^\r\n]*', r'\g<1>'+sys.argv[1], s, count=1); open(p,'wb').write(n.encode('utf-8')) if n!=s else None" "%VER%" >> build.log 2>&1
+if errorlevel 1 goto fail
 >> build.log echo === voice files ^(%PY%^) ===
 if exist "%VOICES%" rmdir /s /q "%VOICES%"
 %PY% tools\copy_voices.py "%VOICE_BSA%" tools\voice_map.tsv "%VOICES%" >> build.log 2>&1

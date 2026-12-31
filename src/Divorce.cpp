@@ -519,20 +519,28 @@ namespace MM
 			}
 
 			auto* ui = RE::UI::GetSingleton();
+			if (!ui || !ui->GameIsPaused()) {
+				messengerElapsed_ += a_dt;
+			}
+
 			const bool dialogueMenuOpen = ui && ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME);
 			bool inDialogueWithMsg = false;
-			if (auto* mtm = RE::MenuTopicManager::GetSingleton()) {
-				if (auto sp = mtm->speaker.get(); sp && sp->GetFormID() == messengerRef_) {
-					inDialogueWithMsg = true;
+			if (dialogueMenuOpen) {
+				if (auto* mtm = RE::MenuTopicManager::GetSingleton()) {
+					if (auto sp = mtm->speaker.get(); sp && sp->GetFormID() == messengerRef_) {
+						inDialogueWithMsg = true;
+					}
 				}
 			}
 
 			if (dialogueMenuOpen || inDialogueWithMsg) {
-				// Wait until dialogue actually closes before applying the leave package and advancing the leave timer.
+				if (messengerElapsed_ >= kMessengerLeaveTimeout) {
+					logger::info("Despawning departing Temple of Mara messenger (dist={:.0f}, elapsed={:.0f}s, inView={}, dialogueOpen=true)",
+						dist, messengerElapsed_, inView);
+					CleanupMessenger();
+				}
 				return;
 			}
-
-			messengerElapsed_ += a_dt;
 
 			if (!msg->IsDead()) {
 				if (!messengerLeaveApplied_) {

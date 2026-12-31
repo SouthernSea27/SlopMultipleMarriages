@@ -366,7 +366,7 @@ namespace MM
 		if (stage_ == Stage::kGathering || stage_ == Stage::kCeremony) {
 			stage_ = Stage::kArranged;
 			Scene("Stop");
-			QuestStage(Forms::Stage::Arranged);
+			SetGlobal(f.wedPhase, 0.0f);
 			ReleaseFollowerBehavior();
 			ReleaseGuestPackages();
 		} else if (stage_ == Stage::kReception) {
@@ -375,6 +375,7 @@ namespace MM
 			// e.g. save made during reception (saved as kNone while SMMWed was still running)
 			logger::info("SMMWed still running with stage=kNone on load: cleaning up reception state");
 			Scene("Stop");
+			SetGlobal(f.wedPhase, 0.0f);
 			QuestStage(Forms::Stage::Done);
 			ReleaseFollowerBehavior();
 			for (auto id : guests_) {
@@ -524,6 +525,10 @@ namespace MM
 		}
 		SetGlobal(f.hasFiance, fiance_ ? 1.0f : 0.0f);
 		SetGlobal(f.scheduled, stage_ >= Stage::kArranged ? 1.0f : 0.0f);
+		const float wedPhase = (stage_ == Stage::kCeremony) ? 2.0f
+			: (stage_ == Stage::kGathering || stage_ == Stage::kReception) ? 1.0f
+			: 0.0f;
+		SetGlobal(f.wedPhase, wedPhase);
 		SetGlobal(f.enabled, 1.0f);
 
 		using H = Forms::Home;
@@ -1760,7 +1765,10 @@ namespace MM
 				cleanupOldVenueMarkers = true;
 			}
 		}
-		QuestStage(Forms::Stage::Day);
+		SetGlobal(Forms::Get().wedPhase, 1.0f);
+		if (auto* q = Forms::Get().weddingQuest; !q || q->GetCurrentStageID() < Forms::Stage::Day) {
+			QuestStage(Forms::Stage::Day);
+		}
 		if (haveVenue) {
 			auto ensureAlias = [](std::uint32_t a_slot, RE::TESObjectREFR* a_expected) {
 				if (!a_expected) return;
@@ -2032,7 +2040,10 @@ namespace MM
 				}
 			}
 		}
-		QuestStage(Forms::Stage::Vows);   // the vows line needs stage 30 (set by a script fragment in vanilla)
+		SetGlobal(Forms::Get().wedPhase, 2.0f);
+		if (auto* q = Forms::Get().weddingQuest; !q || q->GetCurrentStageID() < Forms::Stage::Vows) {
+			QuestStage(Forms::Stage::Vows);
+		}
 		Later(500ms, []() { Scene("Start"); });
 		std::size_t sittingCount = 0, standingCount = 0, missingCount = 0;
 		for (auto id : ActiveSitters()) {
@@ -2052,7 +2063,7 @@ namespace MM
 	void Courtship::PutOff(const char* a_why)
 	{
 		Scene("Stop");
-		QuestStage(Forms::Stage::Arranged);
+		SetGlobal(Forms::Get().wedPhase, 0.0f);
 		ReleaseFollowerBehavior();
 		ReleaseGuestPackages();
 		RestorePrayerMarkers();
@@ -2074,7 +2085,7 @@ namespace MM
 			if (Spouses::Get().IsSpouse(id)) Spouses::Get().ApplyHomeFor(id);
 		}
 		strippedHomeSpouses_.clear();
-		// Keep ground markers until the next gathering (guests are released from stage-20 packages while at stage 10).
+		// Keep ground markers until the next gathering (guests are released from SMM_WedPhase >= 1 packages while phase is 0).
 		guestLastPos_.clear();
 		guestStuckTicks_.clear();
 		helpSitterState_.clear();
@@ -2458,6 +2469,7 @@ namespace MM
 		SetRelationshipRank(lover, 0);
 		Notify(fmt::format("You walked out on your wedding with {}.", lover->GetDisplayFullName()));
 		const auto guestIds = guests_;
+		SetGlobal(f.wedPhase, 0.0f);
 		ReleaseFollowerBehavior();
 		ReleaseGuestPackages();
 		RestorePrayerMarkers();
@@ -2512,6 +2524,7 @@ namespace MM
 			std::scoped_lock l(lock_);
 			if (stage_ != Stage::kReception) return;
 			Scene("Stop");
+			SetGlobal(Forms::Get().wedPhase, 0.0f);
 			QuestStage(Forms::Stage::Done);
 			guestIds = guests_;
 			restoreSpouses = std::move(strippedHomeSpouses_);
@@ -2555,6 +2568,7 @@ namespace MM
 		std::scoped_lock l(lock_);
 		auto* a = Ref(fiance_);
 		if (stage_ >= Stage::kGathering) Scene("Stop");
+		SetGlobal(Forms::Get().wedPhase, 0.0f);
 		if (a) SetRank(a, Forms::Get().fianceFaction, -1);
 		if (a_notify && a) Notify(fmt::format("Your engagement to {} is called off.", a->GetDisplayFullName()));
 		for (auto id : guests_) Native::EvaluateSoon(id);

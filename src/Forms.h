@@ -28,6 +28,7 @@ namespace MM::Forms
 		inline constexpr RE::FormID VanillaSpouseFaction = 0x815;
 		inline constexpr RE::FormID OwnBreezehome = 0x816;   // .. 0x81A: Honeyside, Proudspire, Vlindrel, Hjerim
 		inline constexpr RE::FormID HasAnnulmentDebt = 0x81B;
+		inline constexpr RE::FormID WedPhase = 0x81C;
 		inline constexpr RE::FormID WeddingScene = 0x820;
 		inline constexpr RE::FormID OfficiantTravelPkg = 0x821;
 		inline constexpr RE::FormID LoverTravelPkg = 0x822;
@@ -219,6 +220,7 @@ namespace MM::Forms
 		RE::TESGlobal*  price{ nullptr };
 		RE::TESGlobal*  permission{ nullptr };
 		RE::TESGlobal*  hasAnnulmentDebt{ nullptr };
+		RE::TESGlobal*  wedPhase{ nullptr };
 		std::array<RE::TESGlobal*, 5> ownHouse{};   // Breezehome, Honeyside, Proudspire, Vlindrel, Hjerim
 		RE::TESQuest*   courtQuest{ nullptr };
 		RE::BGSScene*   weddingScene{ nullptr };

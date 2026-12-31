@@ -115,6 +115,7 @@ namespace MM::Forms
 		r.price = look.template operator()<RE::TESGlobal>(Price, "Price");
 		r.permission = look.template operator()<RE::TESGlobal>(Permission, "Permission");
 		r.hasAnnulmentDebt = look.template operator()<RE::TESGlobal>(HasAnnulmentDebt, "HasAnnulmentDebt");
+		r.wedPhase = look.template operator()<RE::TESGlobal>(WedPhase, "WedPhase");
 		constexpr const char* kHouseNames[5] = { "OwnBreezehome", "OwnHoneyside", "OwnProudspire", "OwnVlindrel", "OwnHjerim" };
 		for (std::uint32_t i = 0; i < r.ownHouse.size(); ++i) r.ownHouse[i] = look.template operator()<RE::TESGlobal>(OwnBreezehome + i, kHouseNames[i]);
 		r.courtQuest = look.template operator()<RE::TESQuest>(CourtQuest, "CourtQuest");

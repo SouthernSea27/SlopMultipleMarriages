@@ -36,6 +36,7 @@ ID = dict(
     GLOB_CanRemarry=L(0x812), GLOB_Price=L(0x813), GLOB_Permission=L(0x814), FACT_VanillaSpouse=L(0x815),
     GLOB_OwnBreezehome=L(0x816), GLOB_OwnHoneyside=L(0x817), GLOB_OwnProudspire=L(0x818),
     GLOB_OwnVlindrel=L(0x819), GLOB_OwnHjerim=L(0x81A), GLOB_HasAnnulmentDebt=L(0x81B),
+    GLOB_WedPhase=L(0x81C),
     SCEN_Wedding=L(0x820), PACK_PriestTravel=L(0x821), PACK_LoverTravel=L(0x822), PACK_PlayerTravel=L(0x823),
     PACK_ForceGreet=L(0x824), PACK_GuestA=L(0x825), PACK_GuestB=L(0x826),
     PACK_GuestStandA=L(0x827), PACK_GuestStandB=L(0x828), PACK_FollowerWait=L(0x829),
@@ -198,10 +199,12 @@ def rewrite_wed(t, inf, c):
     if inf["vanilla"] == 0x00067E83 and func == F_GetIsAliasRef:     # guests' congratulations: any guest
         return ["GUEST"]
     if func in (F_GetStage, F_GetStageDone, F_GetQuestRunning) and p1 == Q_WED:
+        if t["key"] == "WED_Vows" and func == F_GetStage and (c["op"] >> 5) == EQ and c["comp"] == 30.0:
+            return [glob_c("GLOB_WedPhase", EQ, 2.0)]
+        if func == F_GetStageDone and p2 == 0:                       # "wedding started" = gathering/ceremony active
+            return [glob_c("GLOB_WedPhase", GE, 1.0)]
         b = bytearray(raw)
         struct.pack_into("<I", b, CTDA_P1, ID["QUST_Wed"])
-        if func == F_GetStageDone and p2 == 0:                       # "wedding started" = ceremony day here
-            struct.pack_into("<I", b, CTDA_P2, ST_DAY)
         return [bytes(b)]
     return [raw]
 
@@ -225,7 +228,7 @@ def info_conditions(t, inf):
         out += [glob_c("GLOB_Permission", EQ, 1.0), glob_c("GLOB_HasFiance", EQ, 0.0),
                 fact_c("FACT_Spouse", 0.0), fact_c("FACT_VanillaSpouse", 0.0), ctda(F_GetInFaction, FACT_EXCLUDED, EQ, 0.0)]
     if key == "WED_Blocking" and inf["vanilla"] != 0x00067E83:
-        out.append(ctda(F_GetStage, ID["QUST_Wed"], GE, float(ST_DAY)))
+        out.append(glob_c("GLOB_WedPhase", GE, 1.0))
     if t["modQuest"] == "SPOUSE": out.append(fact_c("FACT_VanillaSpouse", 0.0))   # the vanilla quest talks for that one
     if key == "FIN_Cooking": out.append(fact_c("FACT_MealReady"))
     if key == "FIN_HouseChoice": out.append(fact_c("FACT_Newlywed", 0.0))
@@ -434,7 +437,7 @@ def build_dialogue(vm, voice_rows, info_map, topic_map):
     dial_items.append(Group(ID["DIAL_MessengerGreet"], 7, [
         simple_info(ID["INFO_MessengerGreet"],
                     "Blessings of Mara. I have an official notice of marital annulment from the Temple of Mara.",
-                    msg_conds, enam=0x0081)]))  # Goodbye (0x0001) | Force Subtitle (0x0080)
+                    msg_conds, enam=0x0201)]))  # Goodbye (0x0001) | Force Subtitle (0x0200)
     info_map.append((ID["INFO_MessengerGreet"] & 0xFFF, "MessengerGreet"))
     topic_map.append((ID["DIAL_MessengerGreet"] & 0xFFF, "MessengerGreet"))
     dlbr.append(Record("DLBR", ID["DLBR_Messenger"], [
@@ -452,7 +455,7 @@ PKDT_SPEED_RUN = 2                   # RE::PACKAGE_DATA::PreferredSpeed::kRun
 
 def make_package(vm, name, edid, pldt=None, stage_conds=False, quest=True, topic=None, calm_sandbox=False,
                  keep_married_end=False, forcegreet_radius=None, lock_interrupts=False, preferred_speed=None,
-                 custom_quest=None, custom_conds=None, min_stage=None):
+                 custom_quest=None, custom_conds=None, wed_phase_min=None):
     pairs = subs_of(vm["packages"][name])
     unams = [b[0] for st, b in pairs if st == "UNAM" and len(b) == 1]
     calm_overrides = {
@@ -494,8 +497,9 @@ def make_package(vm, name, edid, pldt=None, stage_conds=False, quest=True, topic
                 val = struct.unpack_from("<f", c, 4)[0]
                 if not keep_married_end and func == F_GetStage and op == LT and val == 100.0:
                     struct.pack_into("<f", c, 4, float(ST_DONE))
-                if min_stage is not None and func == F_GetStage and op == GE and val == 10.0:
-                    struct.pack_into("<f", c, 4, float(min_stage))
+                if wed_phase_min is not None and func == F_GetStage and op == GE and val == 10.0:
+                    out.append((st, glob_c("GLOB_WedPhase", GE, float(wed_phase_min))))
+                    continue
             out.append((st, bytes(c)))
             continue
         if st == "QNAM":
@@ -536,9 +540,10 @@ def make_package(vm, name, edid, pldt=None, stage_conds=False, quest=True, topic
         ins = next(i for i, (st, _) in enumerate(out) if st == "PKCU")
         out[ins:ins] = [("CTDA", cb) for cb in custom_conds]
     if stage_conds:
-        start_stage = min_stage if min_stage is not None else ST_ARRANGED
+        start_cond = (glob_c("GLOB_WedPhase", GE, float(wed_phase_min)) if wed_phase_min is not None
+                      else ctda(F_GetStage, ID["QUST_Wed"], GE, float(ST_ARRANGED)))
         ins = next(i for i, (st, _) in enumerate(out) if st == "PKCU")
-        out[ins:ins] = [("CTDA", ctda(F_GetStage, ID["QUST_Wed"], GE, float(start_stage))),
+        out[ins:ins] = [("CTDA", start_cond),
                         ("CTDA", ctda(F_GetStage, ID["QUST_Wed"], LT, float(ST_DONE)))]
     if custom_quest is not None:
         ins = next(i for i, (st, _) in enumerate(out) if st == "PKCU")
@@ -562,11 +567,11 @@ def build_packages(vm, topic_ids):
         Record("PACK", ID["PACK_LoverScene"], make_package(vm, "LoverTravel", "SMMLoverSceneTravel", (ALIAS_LOC, A_LOVER_MARK, 0))),
         Record("PACK", ID["PACK_PlayerTravel"], make_package(vm, "PlayerTravel", "SMMPlayerTravel", (ALIAS_LOC, A_PLAYER_SPOT, 0))),
         Record("PACK", ID["PACK_ForceGreet"], make_package(vm, "ForceGreet", "SMMOfficiantForceGreet", None, quest=False, topic=vows, forcegreet_radius=450)),
-        Record("PACK", ID["PACK_GuestA"], make_package(vm, "GuestSitA", "SMMGuestSitA", (ALIAS_LOC, A_SIDE_A, 450), lock_interrupts=True, preferred_speed=PKDT_SPEED_RUN, min_stage=ST_DAY)),
-        Record("PACK", ID["PACK_GuestB"], make_package(vm, "GuestSitB", "SMMGuestSitB", (ALIAS_LOC, A_SIDE_B, 450), lock_interrupts=True, preferred_speed=PKDT_SPEED_RUN, min_stage=ST_DAY)),
-        Record("PACK", ID["PACK_GuestStandA"], make_package(vm, "Sandbox", "SMMGuestStandA", (ALIAS_LOC, A_SIDE_A, 180), stage_conds=True, calm_sandbox=True, lock_interrupts=True, min_stage=ST_DAY)),
-        Record("PACK", ID["PACK_GuestStandB"], make_package(vm, "Sandbox", "SMMGuestStandB", (ALIAS_LOC, A_SIDE_B, 180), stage_conds=True, calm_sandbox=True, lock_interrupts=True, min_stage=ST_DAY)),
-        Record("PACK", ID["PACK_FollowerWait"], make_package(vm, "Sandbox", "SMMFollowerWait", (NEAR_SELF, 0, 120), stage_conds=True, calm_sandbox=True, lock_interrupts=True, min_stage=ST_DAY)),
+        Record("PACK", ID["PACK_GuestA"], make_package(vm, "GuestSitA", "SMMGuestSitA", (ALIAS_LOC, A_SIDE_A, 450), lock_interrupts=True, preferred_speed=PKDT_SPEED_RUN, wed_phase_min=1)),
+        Record("PACK", ID["PACK_GuestB"], make_package(vm, "GuestSitB", "SMMGuestSitB", (ALIAS_LOC, A_SIDE_B, 450), lock_interrupts=True, preferred_speed=PKDT_SPEED_RUN, wed_phase_min=1)),
+        Record("PACK", ID["PACK_GuestStandA"], make_package(vm, "Sandbox", "SMMGuestStandA", (ALIAS_LOC, A_SIDE_A, 180), stage_conds=True, calm_sandbox=True, lock_interrupts=True, wed_phase_min=1)),
+        Record("PACK", ID["PACK_GuestStandB"], make_package(vm, "Sandbox", "SMMGuestStandB", (ALIAS_LOC, A_SIDE_B, 180), stage_conds=True, calm_sandbox=True, lock_interrupts=True, wed_phase_min=1)),
+        Record("PACK", ID["PACK_FollowerWait"], make_package(vm, "Sandbox", "SMMFollowerWait", (NEAR_SELF, 0, 120), stage_conds=True, calm_sandbox=True, lock_interrupts=True, wed_phase_min=1)),
         Record("PACK", ID["PACK_MessengerFG"], make_package(
             vm, "ForceGreet", "SMMMessengerFG", None, quest=False, topic=ID["DIAL_MessengerGreet"],
             forcegreet_radius=2200, lock_interrupts=True, preferred_speed=PKDT_SPEED_RUN,
@@ -736,7 +741,8 @@ def build(vm):
              glob("GLOB_Price", "SMM_RemarryPrice", 1000.0), glob("GLOB_Permission", "SMM_RemarryPermission", 0.0),
              glob("GLOB_OwnBreezehome", "SMM_OwnBreezehome", 0.0), glob("GLOB_OwnHoneyside", "SMM_OwnHoneyside", 0.0),
              glob("GLOB_OwnProudspire", "SMM_OwnProudspire", 0.0), glob("GLOB_OwnVlindrel", "SMM_OwnVlindrel", 0.0),
-             glob("GLOB_OwnHjerim", "SMM_OwnHjerim", 0.0), glob("GLOB_HasAnnulmentDebt", "SMM_HasAnnulmentDebt", 0.0)]
+             glob("GLOB_OwnHjerim", "SMM_OwnHjerim", 0.0), glob("GLOB_HasAnnulmentDebt", "SMM_HasAnnulmentDebt", 0.0),
+             glob("GLOB_WedPhase", "SMM_WedPhase", 0.0)]
     facts = [fact("FACT_Spouse", "MM_SpouseFaction", "Slop Multiple Marriages Spouses"),
              fact("FACT_MealReady", "MM_MealReadyFaction", "Slop Multiple Marriages Meal Ready"),
              fact("FACT_IncomeReady", "MM_IncomeReadyFaction", "Slop Multiple Marriages Income Ready"),
