@@ -444,7 +444,7 @@ def build_dialogue(vm, voice_rows, info_map, topic_map):
     dial_items.append(Group(ID["DIAL_MessengerGreet"], 7, [
         simple_info(ID["INFO_MessengerGreet"],
                     "I've been looking for you. Got something I'm supposed to deliver - your hands only.",
-                    msg_conds, enam=0x0001)]))  # Goodbye (0x0001) so DialogueMenu closes right after line
+                    msg_conds, enam=0x0201)]))  # Goodbye (0x0001) | Force Subtitle (0x0200)
     info_map.append((ID["INFO_MessengerGreet"] & 0xFFF, "MessengerGreet"))
     topic_map.append((ID["DIAL_MessengerGreet"] & 0xFFF, "MessengerGreet"))
     voice_rows.append((ID["INFO_MessengerGreet"] & 0xFFF, "SMMMsgQ", TOPIC_EDID["MessengerGreet"], WICOURIER_GREET_INFO, 1))

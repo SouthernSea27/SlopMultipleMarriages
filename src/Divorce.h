@@ -117,6 +117,7 @@ namespace MM
 		bool                               messengerEverLoaded_{ false };
 		bool                               messengerSnappedOnLoad_{ false };
 		bool                               messengerTalkedToPlayer_{ false };
+		bool                               messengerGreeted_{ false };
 		float                              messengerElapsed_{ 0.0f };
 		float                              messengerCooldown_{ 0.0f };
 		float                              messengerReevalAccum_{ 0.0f };

@@ -3461,7 +3461,7 @@ namespace MM
 			stage_ = fiance_ ? Stage::kEngaged : Stage::kNone;   // 1.x weddings are arranged again with the planner
 			return;
 		}
-		if (a_version != 8) return;
+		if (a_version != 3 && a_version != 4 && a_version != 5 && a_version != 6 && a_version != 7 && a_version != 8) return;
 		std::int32_t st = 0, planned = 0, venue = 0;
 		std::uint8_t perm = 0;
 		a_intfc->ReadRecordData(old);

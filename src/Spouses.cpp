@@ -1284,7 +1284,7 @@ namespace MM
 		std::scoped_lock l(lock_);
 		list_.clear();
 		marriageable_.clear();
-		if (a_version != 4) {
+		if (a_version != 1 && a_version != 2 && a_version != 3 && a_version != 4) {
 			logger::warn("Unknown save record version {}", a_version);
 			return;
 		}
@@ -1293,20 +1293,25 @@ namespace MM
 		for (std::uint32_t i = 0; i < count; ++i) {
 			Spouse s;
 			std::int32_t home = 0;
-			std::uint8_t prot = 0, pot = 0, sff = 0, fromSff = 0;
+			std::uint8_t primary = 0, prot = 0, pot = 0, sff = 0, fromSff = 0;
 			RE::FormID old = 0;
 			a_intfc->ReadRecordData(old);
 			a_intfc->ReadRecordData(home);
+			if (a_version == 1) a_intfc->ReadRecordData(primary);
 			a_intfc->ReadRecordData(s.marriedDay);
 			a_intfc->ReadRecordData(s.lastMealDay);
 			a_intfc->ReadRecordData(s.incomeFromDay);
 			a_intfc->ReadRecordData(prot);
 			a_intfc->ReadRecordData(pot);
-			a_intfc->ReadRecordData(sff);
-			a_intfc->ReadRecordData(s.homeChosenAt);
-			a_intfc->ReadRecordData(s.sffRecruitedAt);
-			a_intfc->ReadRecordData(fromSff);
-			a_intfc->ReadRecordData(s.arrangementGold);
+			if (a_version >= 2) a_intfc->ReadRecordData(sff);
+			if (a_version >= 3) {
+				a_intfc->ReadRecordData(s.homeChosenAt);
+				a_intfc->ReadRecordData(s.sffRecruitedAt);
+				a_intfc->ReadRecordData(fromSff);
+			}
+			if (a_version >= 4) {
+				a_intfc->ReadRecordData(s.arrangementGold);
+			}
 			s.name = ReadString(a_intfc);
 			s.home = static_cast<Home>(std::clamp(home, -1, static_cast<std::int32_t>(Home::kTotal) - 1));
 			s.wasProtected = prot != 0;
@@ -1318,6 +1323,10 @@ namespace MM
 			} else {
 				logger::warn("Spouse {} ({:08X}) no longer exists", s.name, old);
 			}
+		}
+		if (a_version == 1) {
+			std::uint16_t knowStage = 0;   // 0.2.x: vanilla courtship knowledge stage, no longer used
+			a_intfc->ReadRecordData(knowStage);
 		}
 		std::uint32_t mcount = 0;
 		a_intfc->ReadRecordData(mcount);

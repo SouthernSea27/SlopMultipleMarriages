@@ -204,7 +204,7 @@ namespace MM
 		};
 
 		// Route message boxes through Skyrim's native MessageBoxData::QueueMessage with every field explicitly initialized.
-		// unk48 = 0 sets optionIndexOffset = 0 so button 0 maps to index 0 and button 1 maps to index 1.
+		// unk38 = 25 (kInGameMessage), unk48 = 10 (MessageBoxMenu depth layer), unk4C = 0 (optionIndexOffset).
 		bool ShowChoiceBox(const std::string& a_body, const std::vector<std::string>& a_buttons,
 			std::function<void(std::uint8_t)> a_cb, std::int32_t a_cancelOption = -1)
 		{
@@ -220,14 +220,14 @@ namespace MM
 			for (const auto& b : a_buttons) {
 				data->buttonText.push_back(b.c_str());
 			}
-			data->unk38 = 0;
+			data->unk38 = 25;              // message type (kInGameMessage = 25)
 			data->unk3C = a_cancelOption;  // cancelOptionIndex (-1 = non-cancellable)
 			data->callback = RE::make_smart<PopupCallback>(std::move(a_cb));
-			data->unk48 = 0;               // button index offset: 0 -> button 0 = 0, button 1 = 1
-			data->unk4C = 0;
-			data->unk4D = 0;
-			data->unk4E = 0;
-			data->unk4F = 0;
+			data->unk48 = 10;              // menuDepth (normal MessageBoxMenu layer = 10)
+			data->unk4C = 0;               // optionIndexOffset (button offset: 0 -> button 0 = 0, button 1 = 1)
+			data->unk4D = 0;               // useHtml
+			data->unk4E = 0;               // verticalButtons
+			data->unk4F = 0;               // isCancellable
 			data->QueueMessage();
 			return true;
 		}
@@ -379,6 +379,7 @@ namespace MM
 		messengerEverLoaded_ = false;
 		messengerSnappedOnLoad_ = false;
 		messengerTalkedToPlayer_ = false;
+		messengerGreeted_ = false;
 		messengerElapsed_ = 0.0f;
 		messengerReevalAccum_ = 0.0f;
 		messengerLeaveApplied_ = false;
@@ -486,6 +487,7 @@ namespace MM
 		messengerEverLoaded_ = msgActor->Is3DLoaded();
 		messengerSnappedOnLoad_ = messengerEverLoaded_;
 		messengerTalkedToPlayer_ = false;
+		messengerGreeted_ = false;
 		messengerPhase_ = MessengerPhase::kApproaching;
 		messengerElapsed_ = 0.0f;
 		messengerReevalAccum_ = 0.0f;
@@ -534,8 +536,9 @@ namespace MM
 		auto& f = Forms::Get();
 		auto* player = RE::PlayerCharacter::GetSingleton();
 
-		logger::info("Courier force-greet {} for {} ({} gold)",
-			a_skipped ? "skipped / dialogue exited early" : "line spoken", a_d.name, a_d.amount);
+		if (a_skipped) {
+			logger::info("Courier force-greet skipped / dialogue exited early for {} ({} gold)", a_d.name, a_d.amount);
+		}
 
 		if (f.messengerQuest) {
 			Papyrus::CallMethod(f.messengerQuest, "Quest", "SetStage", 10);
@@ -571,12 +574,18 @@ namespace MM
 		std::scoped_lock l(lock_);
 		if (messengerPhase_ != MessengerPhase::kApproaching) return;
 		if (!a_speaker || a_speaker->GetFormID() != messengerRef_) return;
+		if (messengerGreeted_) return;
 
+		messengerGreeted_ = true;
+		messengerTalkedToPlayer_ = true;
+		if (auto* q = Forms::Get().messengerQuest) {
+			Papyrus::CallMethod(q, "Quest", "SetStage", 10);
+		}
 		auto it = std::ranges::find_if(debts_, [sp = messengerSpouse_](const DivorceDebt& d) {
 			return d.spouse == sp && d.state == DivorceDebt::State::kCourierSent;
 		});
 		if (it != debts_.end()) {
-			DeliverAnnulmentNotice(*it, false);
+			logger::info("Courier force-greet line spoken for {} ({} gold)", it->name, it->amount);
 		}
 	}
 
@@ -585,15 +594,17 @@ namespace MM
 		RE::FormID openPopupFor = 0;
 		{
 			std::scoped_lock l(lock_);
-			if (messengerPhase_ == MessengerPhase::kApproaching && messengerTalkedToPlayer_) {
+			if (messengerPhase_ == MessengerPhase::kApproaching && (messengerGreeted_ || messengerTalkedToPlayer_)) {
+				const bool skipped = !messengerGreeted_;
 				auto it = std::ranges::find_if(debts_, [sp = messengerSpouse_](const DivorceDebt& d) {
 					return d.spouse == sp && d.state == DivorceDebt::State::kCourierSent;
 				});
 				if (it != debts_.end()) {
-					DeliverAnnulmentNotice(*it, true);
+					DeliverAnnulmentNotice(*it, skipped);
 				}
 			}
 			messengerTalkedToPlayer_ = false;
+			messengerGreeted_ = false;
 
 			if (messengerPhase_ == MessengerPhase::kWaitingForChoice && !popupOpen_ && Config().divorcePenalties) {
 				auto it = std::ranges::find_if(debts_, [sp = messengerSpouse_](const DivorceDebt& d) {
@@ -761,7 +772,14 @@ namespace MM
 		}
 
 		// kApproaching
-		messengerElapsed_ += a_dt;
+		{
+			auto* ui = RE::UI::GetSingleton();
+			const bool inDialogue = ui && ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME);
+			const bool inCombat = a_player && a_player->IsInCombat();
+			if (!messengerEverLoaded_ || (!inCombat && !inDialogue)) {
+				messengerElapsed_ += a_dt;
+			}
+		}
 		auto it = std::ranges::find_if(debts_, [sp = messengerSpouse_](const DivorceDebt& d) { return d.spouse == sp; });
 		if (it == debts_.end() || !Config().divorcePenalties) {
 			// Debt was paid/cleared early or penalties turned off while approaching.
@@ -1702,7 +1720,7 @@ namespace MM
 	{
 		std::scoped_lock l(lock_);
 		Revert();
-		if (a_version != 4) return;
+		if (a_version != 1 && a_version != 2 && a_version != 3 && a_version != 4) return;
 		auto resolve = [&](RE::FormID a_old) -> RE::FormID {
 			RE::FormID id = 0;
 			return a_old && a_intfc->ResolveFormID(a_old, id) ? id : 0;
@@ -1712,7 +1730,6 @@ namespace MM
 		for (std::uint32_t i = 0; i < n && i < 256; ++i) {
 			RE::FormID raw = 0;
 			std::int32_t st = 0;
-			std::uint8_t hadM = 0, hadF = 0;
 			DivorceDebt d;
 			a_intfc->ReadRecordData(raw);
 			d.name = ReadString(a_intfc);
@@ -1721,14 +1738,20 @@ namespace MM
 			a_intfc->ReadRecordData(d.triggerDay);
 			a_intfc->ReadRecordData(d.deadlineDay);
 			a_intfc->ReadRecordData(d.nextThugDay);
-			a_intfc->ReadRecordData(hadM);
-			a_intfc->ReadRecordData(hadF);
-			a_intfc->ReadRecordData(d.evasionCount);
-			d.hadMarriageFaction = hadM != 0;
-			d.hadFollowerFaction = hadF != 0;
+			if (a_version >= 2) {
+				std::uint8_t hadM = 0, hadF = 0;
+				a_intfc->ReadRecordData(hadM);
+				a_intfc->ReadRecordData(hadF);
+				d.hadMarriageFaction = hadM != 0;
+				d.hadFollowerFaction = hadF != 0;
+			}
+			if (a_version >= 4) {
+				a_intfc->ReadRecordData(d.evasionCount);
+			}
 			if (const auto id = resolve(raw)) {
 				d.spouse = id;
-				d.state = static_cast<DivorceDebt::State>(std::clamp(st, 0, 6));
+				const std::int32_t maxSt = a_version >= 4 ? 6 : (a_version >= 2 ? 4 : 3);
+				d.state = static_cast<DivorceDebt::State>(std::clamp(st, 0, maxSt));
 				debts_.push_back(std::move(d));
 			}
 		}
@@ -1738,11 +1761,13 @@ namespace MM
 			a_intfc->ReadRecordData(raw);
 			if (const auto id = resolve(raw)) blockedExSpouses_.insert(id);
 		}
-		RE::FormID rawMsg = 0, rawMk = 0;
-		a_intfc->ReadRecordData(rawMsg);
-		a_intfc->ReadRecordData(rawMk);
-		messengerRef_ = resolve(rawMsg);
-		leaveMarkerRef_ = resolve(rawMk);
+		if (a_version >= 3) {
+			RE::FormID rawMsg = 0, rawMk = 0;
+			a_intfc->ReadRecordData(rawMsg);
+			a_intfc->ReadRecordData(rawMk);
+			messengerRef_ = resolve(rawMsg);
+			leaveMarkerRef_ = resolve(rawMk);
+		}
 	}
 
 	void Divorce::Revert()
@@ -1766,6 +1791,7 @@ namespace MM
 		messengerEverLoaded_ = false;
 		messengerSnappedOnLoad_ = false;
 		messengerTalkedToPlayer_ = false;
+		messengerGreeted_ = false;
 		messengerElapsed_ = 0.0f;
 		messengerCooldown_ = 0.0f;
 		messengerReevalAccum_ = 0.0f;
