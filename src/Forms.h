@@ -45,6 +45,7 @@ namespace MM::Forms
 		inline constexpr RE::FormID MessengerQuest = 0x861;
 		inline constexpr RE::FormID MessengerForceGreetPkg = 0x862;
 		inline constexpr RE::FormID MessengerLeavePkg = 0x863;
+		inline constexpr RE::FormID MessengerByeTopic = 0x867;
 	}
 
 	// SMMWed alias IDs (see tools/gen_esp.py)
@@ -239,6 +240,7 @@ namespace MM::Forms
 		RE::TESQuest*   messengerQuest{ nullptr };
 		RE::TESPackage* messengerForceGreetPkg{ nullptr };
 		RE::TESPackage* messengerLeavePkg{ nullptr };
+		RE::TESTopic*   messengerByeTopic{ nullptr };
 		RE::FormID      fileBase{ 0 };     // full FormID of local 0x000 (ESL prefix)
 
 		// Skyrim.esm

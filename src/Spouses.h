@@ -22,6 +22,7 @@ namespace MM
 		float        homeChosenAt{ -1.0f };     // GameDaysPassed() when marriage home was last explicitly chosen in SMM
 		float        sffRecruitedAt{ -1.0f };   // GameDaysPassed() when SMM last saw them enter SFF's roster
 		bool         homeFromSFF{ false };      // SFF's custom home currently wins
+		std::int32_t arrangementGold{ -1 };     // player gold locked when wedding was arranged (-1 = unset)
 
 		// runtime, refreshed each tick (not saved)
 		bool         loaded{ false };
@@ -53,7 +54,7 @@ namespace MM
 		void OnSleepStop();
 		void OnSpouseTopic(RE::Actor* a_speaker, std::string_view a_topicKey);   // vanilla-linked spouse lines
 
-		Spouse& Marry(RE::Actor* a_actor, bool a_deferHome = false);  // after the ceremony
+		Spouse& Marry(RE::Actor* a_actor, bool a_deferHome = false, std::int32_t a_arrangementGold = -1);  // after the ceremony
 		bool Divorce(RE::FormID a_ref);
 		void SetHome(RE::FormID a_ref, Forms::Home a_home);
 		void ApplyHomeFor(RE::FormID a_ref);
@@ -87,7 +88,7 @@ namespace MM
 
 	private:
 		Spouse* Find(RE::FormID a_ref);
-		Spouse& Register(RE::Actor* a_actor, bool a_apply = true);
+		Spouse& Register(RE::Actor* a_actor, bool a_apply = true, std::int32_t a_arrangementGold = -1);
 		void    Apply(Spouse& a_s, bool a_newlyMarried, bool a_applyHome = true);
 		void    ApplyHome(Spouse& a_s);
 		void    ClearHome(RE::Actor* a_actor, RE::TESPackage* a_keep1 = nullptr, RE::TESPackage* a_keep2 = nullptr);

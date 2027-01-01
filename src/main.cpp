@@ -11,11 +11,11 @@ namespace
 {
 	constexpr std::uint32_t kSerializationID = 'MMAR';
 	constexpr std::uint32_t kSpousesRecord = 'SPOU';
-	constexpr std::uint32_t kSpousesVersion = 3;
+	constexpr std::uint32_t kSpousesVersion = 4;
 	constexpr std::uint32_t kCourtshipRecord = 'CRTS';
-	constexpr std::uint32_t kCourtshipVersion = 7;
+	constexpr std::uint32_t kCourtshipVersion = 8;
 	constexpr std::uint32_t kDivorceRecord = 'DIVR';
-	constexpr std::uint32_t kDivorceVersion = 3;
+	constexpr std::uint32_t kDivorceVersion = 4;
 
 	std::atomic<bool> g_inGame{ false };
 	std::atomic<bool> g_tickInFlight{ false };

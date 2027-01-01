@@ -13,20 +13,18 @@ namespace MM
 	namespace
 	{
 		constexpr float kCourierDelayDays = 1.0f;            // ~24 in-game hours after divorce
-		constexpr float kMessengerLoadGrace = 10.0f;         // seconds after spawning to allow 3D to load before treating as interrupted
-		constexpr float kMessengerRetryCooldown = 60.0f;     // seconds before retrying messenger spawn after an interruption
-		constexpr float kMessengerDeferCooldown = 5.0f;      // seconds before retrying spawn when no candidate spot is far enough
-		constexpr float kMessengerMinSpawnDist = 500.0f;     // minimum horizontal distance from player after wall/ground snap
-		constexpr int   kMessengerMaxAttempts = 3;           // failed messenger attempts before direct-delivery fallback
-		constexpr float kMessengerApproachTimeout = 90.0f;   // seconds before direct-delivery fallback if messenger cannot reach player
-		constexpr float kMessengerLeaveTimeout = 75.0f;      // hard safety-net timeout (seconds) before despawning leaving messenger
-		constexpr float kMaramalGraceDays = 3.0f;            // 3 in-game days to pay Maramal
-		constexpr std::int32_t kMinDebtGold = 100;           // floor if player had < 200 gold at divorce
-
-		bool IsDirectDeliverySafe(RE::PlayerCharacter* a_player)
-		{
-			return a_player && !PlayerBusy() && !a_player->IsInCombat() && !Courtship::Get().IsWeddingActive();
-		}
+		constexpr float kMessengerLoadGrace = 10.0f;         // seconds after spawning to allow 3D to load before retrying
+		constexpr float kMessengerRetryCooldown = 60.0f;     // seconds before retrying courier spawn after an evasion
+		constexpr float kMessengerLoadRetryCooldown = 15.0f; // seconds before retrying if 3D failed to load (not an evasion)
+		constexpr float kMessengerDeferCooldown = 5.0f;      // seconds before retrying spawn when no valid hidden ground spot is found
+		constexpr float kMessengerMinSpawnDist = 700.0f;     // minimum horizontal distance from player
+		constexpr float kMessengerMaxZDelta = 80.0f;         // max vertical delta from player Z (no roofs/stalls/balconies)
+		constexpr int   kMessengerMaxAttempts = 3;           // real evaded delivery attempts before abandoning courier
+		constexpr int   kPopupMaxAttempts = 3;               // failed popup open attempts before directing player to F8
+		constexpr float kMessengerApproachTimeout = 90.0f;   // seconds before counting an approach evasion
+		constexpr float kMessengerLeaveTimeout = 75.0f;      // hard safety-net timeout (seconds) before despawning leaving courier
+		constexpr float kMaramalGraceDays = 3.0f;            // 3 in-game days to pay Maramal after insufficient gold
+		constexpr std::int32_t kMinDebtGold = 100;           // floor if recorded/current gold < 200
 
 		bool GetCameraView(const RE::PlayerCharacter* a_player, RE::NiPoint3& a_camPos, RE::NiPoint3& a_camFwd, float& a_halfFovRad)
 		{
@@ -55,7 +53,7 @@ namespace MM
 			return true;
 		}
 
-		bool IsInCameraView(const RE::NiPoint3& a_point, const RE::PlayerCharacter* a_player, float a_extraMarginDeg = 12.0f)
+		bool IsInCameraView(const RE::NiPoint3& a_point, const RE::PlayerCharacter* a_player, float a_extraMarginDeg = 18.0f)
 		{
 			RE::NiPoint3 camPos, camFwd;
 			float halfFovRad = 0.7f;
@@ -76,6 +74,112 @@ namespace MM
 				}
 			}
 			return false;
+		}
+
+		enum class CandidateReject
+		{
+			kAccepted = 0,
+			kTooClose,
+			kInView,
+			kNoGround,
+			kZDelta,
+			kLowHeadroom,
+		};
+
+		// Strict ground-only probe for courier spawning:
+		// - Starts downward ray at playerZ + 90 (avoids roofs, walls, balconies, and stalls)
+		// - Rejects any surface whose Z differs from playerZ by more than kMessengerMaxZDelta
+		// - Verifies 110 units of clear headroom above the surface
+		// - Strictly rejects any spot inside the player's camera view
+		CandidateReject ProbeCourierGround(RE::TESObjectCELL* a_cell, const RE::PlayerCharacter* a_player,
+			const RE::NiPoint3& a_origin, const RE::NiPoint3& a_candidate, RE::NiPoint3& a_outPos)
+		{
+			RE::NiPoint3 pos = a_candidate;
+			bool gotGround = false;
+
+			if (auto* world = a_cell ? a_cell->GetbhkWorld() : nullptr) {
+				RE::BSReadLockGuard lock(world->worldLock);
+				const float scale = RE::bhkWorld::GetWorldScale();
+				const auto filter = static_cast<std::uint32_t>(RE::COL_LAYER::kLOS);
+
+				// Horizontal wall clearance ray at waist height (+55)
+				const RE::NiPoint3 hDelta{ a_candidate.x - a_origin.x, a_candidate.y - a_origin.y, 0.0f };
+				const float hLen = hDelta.Length();
+				if (hLen > 10.0f) {
+					const RE::NiPoint3 hFrom{ a_origin.x, a_origin.y, a_origin.z + 55.0f };
+					const RE::NiPoint3 hTo{ a_candidate.x, a_candidate.y, a_origin.z + 55.0f };
+					RE::bhkPickData hPick;
+					hPick.rayInput.from = hFrom * scale;
+					hPick.rayInput.to = hTo * scale;
+					hPick.rayInput.filterInfo = filter;
+					hPick.ray = (hTo - hFrom) * scale;
+					if (world->PickObject(hPick) && hPick.rayOutput.HasHit() && hPick.rayOutput.hitFraction < 0.95f) {
+						const float safeFrac = std::max(0.0f, hPick.rayOutput.hitFraction - (50.0f / hLen));
+						pos.x = a_origin.x + hDelta.x * safeFrac;
+						pos.y = a_origin.y + hDelta.y * safeFrac;
+					}
+				}
+
+				const float dist2D = std::hypot(pos.x - a_origin.x, pos.y - a_origin.y);
+				if (dist2D < kMessengerMinSpawnDist) {
+					return CandidateReject::kTooClose;
+				}
+
+				// Downward ground ray from playerZ + 90 down to playerZ - 120
+				const float topZ = a_origin.z + 90.0f;
+				const float botZ = a_origin.z - 120.0f;
+				const RE::NiPoint3 vFrom{ pos.x, pos.y, topZ };
+				const RE::NiPoint3 vTo{ pos.x, pos.y, botZ };
+				RE::bhkPickData vPick;
+				vPick.rayInput.from = vFrom * scale;
+				vPick.rayInput.to = vTo * scale;
+				vPick.rayInput.filterInfo = filter;
+				vPick.ray = (vTo - vFrom) * scale;
+				if (world->PickObject(vPick) && vPick.rayOutput.HasHit()) {
+					pos.z = topZ + (botZ - topZ) * vPick.rayOutput.hitFraction;
+					gotGround = true;
+
+					// Verify clear headroom above the hit point so we don't spawn inside/under a stall or low ledge.
+					const RE::NiPoint3 cFrom{ pos.x, pos.y, pos.z + 12.0f };
+					const RE::NiPoint3 cTo{ pos.x, pos.y, pos.z + 125.0f };
+					RE::bhkPickData cPick;
+					cPick.rayInput.from = cFrom * scale;
+					cPick.rayInput.to = cTo * scale;
+					cPick.rayInput.filterInfo = filter;
+					cPick.ray = (cTo - cFrom) * scale;
+					if (world->PickObject(cPick) && cPick.rayOutput.HasHit()) {
+						return CandidateReject::kLowHeadroom;
+					}
+				}
+			}
+
+			if (!gotGround) {
+				const float dist2D = std::hypot(pos.x - a_origin.x, pos.y - a_origin.y);
+				if (dist2D < kMessengerMinSpawnDist) {
+					return CandidateReject::kTooClose;
+				}
+				if (!a_cell || !a_cell->IsInteriorCell()) {
+					if (auto* tes = RE::TES::GetSingleton()) {
+						float landZ = 0.0f;
+						if (tes->GetLandHeight(pos, landZ)) {
+							pos.z = landZ;
+							gotGround = true;
+						}
+					}
+				}
+			}
+
+			if (!gotGround) {
+				return CandidateReject::kNoGround;
+			}
+			if (std::abs(pos.z - a_origin.z) > kMessengerMaxZDelta) {
+				return CandidateReject::kZDelta;
+			}
+			if (IsInCameraView(pos, a_player, 18.0f)) {
+				return CandidateReject::kInView;
+			}
+			a_outPos = pos;
+			return CandidateReject::kAccepted;
 		}
 
 		std::int32_t RefusalAmount(std::int32_t a_amount)
@@ -99,23 +203,32 @@ namespace MM
 			std::function<void(std::uint8_t)> fn_;
 		};
 
+		// Route message boxes through Skyrim's native MessageBoxData::QueueMessage with every field explicitly initialized.
+		// unk48 = 0 sets optionIndexOffset = 0 so button 0 maps to index 0 and button 1 maps to index 1.
 		bool ShowChoiceBox(const std::string& a_body, const std::vector<std::string>& a_buttons,
 			std::function<void(std::uint8_t)> a_cb, std::int32_t a_cancelOption = -1)
 		{
 			auto* factory = RE::MessageDataFactoryManager::GetSingleton();
 			auto* uiStr = RE::InterfaceStrings::GetSingleton();
-			auto* queue = RE::UIMessageQueue::GetSingleton();
-			if (!factory || !uiStr || !queue) return false;
+			if (!factory || !uiStr) return false;
 			auto* creator = factory->GetCreator<RE::MessageBoxData>(uiStr->messageBoxData);
 			auto* data = creator ? creator->Create() : nullptr;
 			if (!data) return false;
+
 			data->bodyText = a_body;
+			data->buttonText.clear();
 			for (const auto& b : a_buttons) {
 				data->buttonText.push_back(b.c_str());
 			}
-			data->unk3C = a_cancelOption;  // cancelOptionIndex
+			data->unk38 = 0;
+			data->unk3C = a_cancelOption;  // cancelOptionIndex (-1 = non-cancellable)
 			data->callback = RE::make_smart<PopupCallback>(std::move(a_cb));
-			queue->AddMessage(RE::MessageBoxMenu::MENU_NAME, RE::UI_MESSAGE_TYPE::kShow, data);
+			data->unk48 = 0;               // button index offset: 0 -> button 0 = 0, button 1 = 1
+			data->unk4C = 0;
+			data->unk4D = 0;
+			data->unk4E = 0;
+			data->unk4F = 0;
+			data->QueueMessage();
 			return true;
 		}
 
@@ -164,46 +277,6 @@ namespace MM
 		}
 	}
 
-	void Divorce::DeliverNoticeDirect(RE::PlayerCharacter* a_player, DivorceDebt& a_d, const char* a_reason)
-	{
-		if (!a_player) return;
-		auto& f = Forms::Get();
-		const char* cellName = (a_player->GetParentCell() && a_player->GetParentCell()->GetFormEditorID())
-			? a_player->GetParentCell()->GetFormEditorID() : "?";
-		const char* locName = (a_player->GetCurrentLocation() && a_player->GetCurrentLocation()->GetName())
-			? a_player->GetCurrentLocation()->GetName() : "none";
-		a_d.state = DivorceDebt::State::kCourierSent;
-		a_d.deadlineDay = 0.0f;
-
-		bool deliveredItem = false;
-		if (f.annulmentNote) {
-			const auto before = ItemCount(a_player, f.annulmentNote);
-			a_player->AddObjectToContainer(f.annulmentNote, nullptr, 1, nullptr);
-			if (ItemCount(a_player, f.annulmentNote) > before) {
-				Native::PlayPickupSound(f.annulmentNote);
-				deliveredItem = true;
-			} else {
-				logger::error("Messenger direct-delivery fallback ({}): failed to add annulment notice to player inventory for {} ({} gold); opening debt popup directly",
-					a_reason, a_d.name, a_d.amount);
-			}
-		} else {
-			logger::error("Messenger direct-delivery fallback ({}): annulment notice form (0x832) is null for {} ({} gold); opening debt popup directly",
-				a_reason, a_d.name, a_d.amount);
-		}
-
-		logger::info("Messenger direct-delivery fallback ({}) for {} ({} gold): cell={} loc={} itemDelivered={}",
-			a_reason, a_d.name, a_d.amount, cellName, locName, deliveredItem);
-		Notify(fmt::format("A Temple of Mara annulment notice for {} ({} gold) has reached you.", a_d.name, a_d.amount));
-
-		if (!deliveredItem) {
-			pendingPopupSpouse_ = a_d.spouse;
-			const RE::FormID sp = a_d.spouse;
-			Later(700ms, [sp]() {
-				Divorce::Get().ShowAnnulmentPopup(sp);
-			});
-		}
-	}
-
 	Divorce& Divorce::Get()
 	{
 		static Divorce d;
@@ -237,12 +310,25 @@ namespace MM
 		estimatedPenalty_.store(halfGold, std::memory_order_relaxed);
 	}
 
-	void Divorce::ConsumeOneNotice(RE::PlayerCharacter* a_player)
+	std::int32_t Divorce::ComputePenaltyForGold(std::int32_t a_arrangementGold) const
 	{
-		auto& f = Forms::Get();
-		if (a_player && f.annulmentNote && ItemCount(a_player, f.annulmentNote) > 0) {
-			a_player->RemoveItem(f.annulmentNote, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+		if (a_arrangementGold >= 0) {
+			return std::max<std::int32_t>(a_arrangementGold / 2, kMinDebtGold);
 		}
+		return EstimatedPenalty();
+	}
+
+	std::string Divorce::DebtBlockSummary() const
+	{
+		std::scoped_lock l(lock_);
+		if (debts_.empty()) return {};
+		const auto& d = debts_.front();
+		if (debts_.size() == 1) {
+			return fmt::format("You have an unpaid marital annulment for {} ({} gold). Pay Maramal in Riften (or via the F8 menu) to proceed.",
+				d.name, d.amount);
+		}
+		return fmt::format("You have {} unpaid marital annulments (including {} for {} gold). Pay Maramal in Riften (or via the F8 menu) to proceed.",
+			debts_.size(), d.name, d.amount);
 	}
 
 	void Divorce::MigrateLegacyCourierChest()
@@ -259,7 +345,7 @@ namespace MM
 			}
 			f.wiCourierItemCount->value = static_cast<float>(remaining);
 		}
-		logger::info("Migrated {} legacy annulment notice(s) out of WICourierContainer to Temple of Mara messenger", count);
+		logger::info("Migrated {} legacy annulment notice(s) out of WICourierContainer", count);
 	}
 
 	void Divorce::CleanupMessenger()
@@ -269,7 +355,7 @@ namespace MM
 			if (auto* al = MessengerAliasByID(f.messengerQuest, 0)) Papyrus::CallAliasMethod(al, "ReferenceAlias", "Clear");
 			if (auto* al = MessengerAliasByID(f.messengerQuest, 1)) Papyrus::CallAliasMethod(al, "ReferenceAlias", "Clear");
 			if (Running(f.messengerQuest)) {
-				Papyrus::CallMethod(f.messengerQuest, "Quest", "SetStage", 20);
+				Papyrus::CallMethod(f.messengerQuest, "Quest", "SetStage", 30);
 				Papyrus::CallMethod(f.messengerQuest, "Quest", "Stop");
 			}
 		}
@@ -289,6 +375,10 @@ namespace MM
 		}
 		messengerPhase_ = MessengerPhase::kIdle;
 		messengerSpouse_ = 0;
+		messengerSpawnPos_ = {};
+		messengerEverLoaded_ = false;
+		messengerSnappedOnLoad_ = false;
+		messengerTalkedToPlayer_ = false;
 		messengerElapsed_ = 0.0f;
 		messengerReevalAccum_ = 0.0f;
 		messengerLeaveApplied_ = false;
@@ -318,7 +408,7 @@ namespace MM
 		auto* cell = player ? player->GetParentCell() : nullptr;
 		auto* xmarker = RE::TESForm::LookupByID<RE::TESBoundObject>(Forms::Vanilla::XMarkerHeading);
 		if (!player || !cell || !f.messengerNPC || !f.messengerQuest || !xmarker) {
-			logger::warn("Cannot spawn Temple of Mara messenger: missing forms");
+			logger::warn("Cannot spawn annulment courier: missing forms");
 			return SpawnResult::kFailed;
 		}
 
@@ -336,65 +426,48 @@ namespace MM
 		const RE::NiPoint3 back{ -fwd2D.x, -fwd2D.y, 0.0f };
 		const RE::NiPoint3 right{ fwd2D.y, -fwd2D.x, 0.0f };
 
-		// Prefer a ground-valid spawn spot outside the active camera view, at least kMessengerMinSpawnDist away.
+		// Farther-away candidates strictly behind/flanking the camera view
 		const RE::NiPoint3 candidates[] = {
-			ppos + back * 1100.0f,
-			ppos + back * 950.0f + right * 450.0f,
-			ppos + back * 950.0f - right * 450.0f,
-			ppos + back * 750.0f,
-			ppos + right * 900.0f,
-			ppos - right * 900.0f,
+			ppos + back * 1300.0f,
+			ppos + back * 1150.0f + right * 550.0f,
+			ppos + back * 1150.0f - right * 550.0f,
+			ppos + back * 1000.0f,
+			ppos + back * 900.0f + right * 750.0f,
+			ppos + back * 900.0f - right * 750.0f,
+			ppos + back * 800.0f,
+			ppos + right * 1050.0f + back * 300.0f,
+			ppos - right * 1050.0f + back * 300.0f,
 		};
+
 		RE::NiPoint3 spawnPos{};
-		bool foundOutOfView = false;
-		bool foundGround = false;
-		RE::NiPoint3 groundFallback{};
-		bool foundFarOutOfView = false;
-		RE::NiPoint3 outOfViewFallback{};
-		bool foundAnyFar = false;
-		RE::NiPoint3 anyFarFallback{};
+		bool found = false;
+		int rejClose = 0, rejView = 0, rejGround = 0, rejZ = 0, rejHead = 0;
+
 		for (const auto& c : candidates) {
-			const auto snapped = SnapToGround(cell, ppos, c);
-			const float dist2D = std::hypot(snapped.x - ppos.x, snapped.y - ppos.y);
-			if (dist2D < kMessengerMinSpawnDist) {
-				continue;
-			}
-			const bool goodHeight = std::abs(snapped.z - ppos.z) <= 250.0f;
-			const bool outOfView = !IsInCameraView(snapped, player);
-			if (goodHeight && outOfView) {
-				spawnPos = snapped;
-				foundOutOfView = true;
+			RE::NiPoint3 probed{};
+			const auto res = ProbeCourierGround(cell, player, ppos, c, probed);
+			switch (res) {
+			case CandidateReject::kAccepted:
+				spawnPos = probed;
+				found = true;
 				break;
+			case CandidateReject::kTooClose:    ++rejClose; break;
+			case CandidateReject::kInView:      ++rejView; break;
+			case CandidateReject::kNoGround:    ++rejGround; break;
+			case CandidateReject::kZDelta:      ++rejZ; break;
+			case CandidateReject::kLowHeadroom: ++rejHead; break;
 			}
-			if (goodHeight && !foundGround) {
-				groundFallback = snapped;
-				foundGround = true;
-			}
-			if (outOfView && !foundFarOutOfView) {
-				outOfViewFallback = snapped;
-				foundFarOutOfView = true;
-			}
-			if (!foundAnyFar) {
-				anyFarFallback = snapped;
-				foundAnyFar = true;
-			}
+			if (found) break;
 		}
-		if (!foundOutOfView) {
-			if (foundGround) {
-				spawnPos = groundFallback;
-			} else if (foundFarOutOfView) {
-				spawnPos = outOfViewFallback;
-			} else if (foundAnyFar) {
-				spawnPos = anyFarFallback;
-			} else {
-				logger::info("Deferring Temple of Mara messenger spawn for {}: no candidate spot >= {:.0f} units away; retrying in {:.0f}s",
-					a_d.name, kMessengerMinSpawnDist, kMessengerDeferCooldown);
-				return SpawnResult::kDeferred;
-			}
+
+		if (!found) {
+			logger::info("Courier spawn deferred for {}: no valid hidden ground spot (rejected: close={}, inView={}, noGround={}, zDelta={}, lowHeadroom={}); retrying in {:.0f}s",
+				a_d.name, rejClose, rejView, rejGround, rejZ, rejHead, kMessengerDeferCooldown);
+			return SpawnResult::kDeferred;
 		}
 
 		auto markerPtr = player->PlaceObjectAtMe(xmarker, false);
-		if (!markerPtr) return SpawnResult::kFailed;
+		if (!markerPtr) return SpawnResult::kDeferred;
 		markerPtr->SetPosition(spawnPos);
 
 		auto msgPtr = markerPtr->PlaceObjectAtMe(f.messengerNPC, false);
@@ -402,13 +475,17 @@ namespace MM
 		if (!msgActor) {
 			markerPtr->Disable();
 			markerPtr->SetDelete(true);
-			return SpawnResult::kFailed;
+			return SpawnResult::kDeferred;
 		}
 		msgActor->SetPosition(spawnPos, true);
 
 		messengerRef_ = msgActor->GetFormID();
 		leaveMarkerRef_ = markerPtr->GetFormID();
 		messengerSpouse_ = a_d.spouse;
+		messengerSpawnPos_ = spawnPos;
+		messengerEverLoaded_ = msgActor->Is3DLoaded();
+		messengerSnappedOnLoad_ = messengerEverLoaded_;
+		messengerTalkedToPlayer_ = false;
 		messengerPhase_ = MessengerPhase::kApproaching;
 		messengerElapsed_ = 0.0f;
 		messengerReevalAccum_ = 0.0f;
@@ -427,12 +504,16 @@ namespace MM
 
 		const RE::FormID msgID = messengerRef_;
 		const RE::FormID mkID = leaveMarkerRef_;
-		Later(300ms, [msgID, mkID]() {
+		const RE::NiPoint3 groundSnap = spawnPos;
+		Later(250ms, [msgID, mkID, groundSnap]() {
 			auto& f2 = Forms::Get();
 			if (!f2.messengerQuest) return;
 			auto* m = RE::TESForm::LookupByID<RE::Actor>(msgID);
 			auto* mk = RE::TESForm::LookupByID<RE::TESObjectREFR>(mkID);
 			if (!m || !mk) return;
+			if (m->Is3DLoaded()) {
+				m->SetPosition(groundSnap, true);
+			}
 			if (auto* al0 = MessengerAliasByID(f2.messengerQuest, 0)) Papyrus::CallAliasMethod(al0, "ReferenceAlias", "ForceRefTo", m);
 			if (auto* al1 = MessengerAliasByID(f2.messengerQuest, 1)) Papyrus::CallAliasMethod(al1, "ReferenceAlias", "ForceRefTo", mk);
 			Papyrus::CallMethod(f2.messengerQuest, "Quest", "SetStage", 0);
@@ -440,9 +521,49 @@ namespace MM
 			Native::EvaluateSoon(msgID);
 		});
 
-		logger::info("Spawned Temple of Mara messenger [{:08X}] for {} ({} gold) at dist={:.0f}",
-			messengerRef_, a_d.name, a_d.amount, spawnPos.GetDistance(ppos));
+		const float dist2D = std::hypot(spawnPos.x - ppos.x, spawnPos.y - ppos.y);
+		const float zDelta = spawnPos.z - ppos.z;
+		logger::info("Courier spawned [{:08X}] for {} ({} gold) at ({:.0f}, {:.0f}, {:.0f}), dist={:.0f}, zDelta={:+.1f} (attempt {}/{})",
+			messengerRef_, a_d.name, a_d.amount, spawnPos.x, spawnPos.y, spawnPos.z, dist2D, zDelta,
+			a_d.evasionCount + 1, kMessengerMaxAttempts);
 		return SpawnResult::kSpawned;
+	}
+
+	void Divorce::DeliverAnnulmentNotice(DivorceDebt& a_d, bool a_skipped)
+	{
+		auto& f = Forms::Get();
+		auto* player = RE::PlayerCharacter::GetSingleton();
+
+		logger::info("Courier force-greet {} for {} ({} gold)",
+			a_skipped ? "skipped / dialogue exited early" : "line spoken", a_d.name, a_d.amount);
+
+		if (f.messengerQuest) {
+			Papyrus::CallMethod(f.messengerQuest, "Quest", "SetStage", 10);
+		}
+		messengerPhase_ = MessengerPhase::kWaitingForChoice;
+		messengerElapsed_ = 0.0f;
+		messengerReevalAccum_ = 0.0f;
+		a_d.state = DivorceDebt::State::kAwaitingChoice;
+		a_d.deadlineDay = 0.0f;
+		popupAbortedSpouses_.erase(a_d.spouse);
+
+		if (player && f.annulmentNote) {
+			player->AddObjectToContainer(f.annulmentNote, nullptr, 1, nullptr);
+			Native::PlayPickupSound(f.annulmentNote);
+			RE::DebugNotification("Notice of Marital Annulment Added");
+			logger::info("Notice added to player inventory for {} ({} gold)", a_d.name, a_d.amount);
+		} else {
+			logger::warn("Could not add Notice of Marital Annulment (player={}, form={})",
+				player != nullptr, f.annulmentNote != nullptr);
+		}
+	}
+
+	void Divorce::OnDialogueOpened(RE::FormID a_speaker)
+	{
+		std::scoped_lock l(lock_);
+		if (messengerRef_ != 0 && a_speaker == messengerRef_ && messengerPhase_ == MessengerPhase::kApproaching) {
+			messengerTalkedToPlayer_ = true;
+		}
 	}
 
 	void Divorce::OnMessengerGreeted(RE::Actor* a_speaker)
@@ -451,10 +572,52 @@ namespace MM
 		if (messengerPhase_ != MessengerPhase::kApproaching) return;
 		if (!a_speaker || a_speaker->GetFormID() != messengerRef_) return;
 
+		auto it = std::ranges::find_if(debts_, [sp = messengerSpouse_](const DivorceDebt& d) {
+			return d.spouse == sp && d.state == DivorceDebt::State::kCourierSent;
+		});
+		if (it != debts_.end()) {
+			DeliverAnnulmentNotice(*it, false);
+		}
+	}
+
+	void Divorce::OnDialogueClosed()
+	{
+		RE::FormID openPopupFor = 0;
+		{
+			std::scoped_lock l(lock_);
+			if (messengerPhase_ == MessengerPhase::kApproaching && messengerTalkedToPlayer_) {
+				auto it = std::ranges::find_if(debts_, [sp = messengerSpouse_](const DivorceDebt& d) {
+					return d.spouse == sp && d.state == DivorceDebt::State::kCourierSent;
+				});
+				if (it != debts_.end()) {
+					DeliverAnnulmentNotice(*it, true);
+				}
+			}
+			messengerTalkedToPlayer_ = false;
+
+			if (messengerPhase_ == MessengerPhase::kWaitingForChoice && !popupOpen_ && Config().divorcePenalties) {
+				auto it = std::ranges::find_if(debts_, [sp = messengerSpouse_](const DivorceDebt& d) {
+					return d.spouse == sp && d.state == DivorceDebt::State::kAwaitingChoice;
+				});
+				if (it != debts_.end() && !popupAbortedSpouses_.contains(it->spouse)) {
+					openPopupFor = it->spouse;
+				}
+			}
+		}
+		if (openPopupFor) {
+			// Immediately open popup upon DialogueMenu closing (no gap to walk off).
+			ShowAnnulmentPopup(openPopupFor);
+		}
+	}
+
+	void Divorce::StartCourierLeaving()
+	{
+		if (messengerPhase_ != MessengerPhase::kWaitingForChoice && messengerPhase_ != MessengerPhase::kApproaching) {
+			return;
+		}
 		auto& f = Forms::Get();
-		auto* player = RE::PlayerCharacter::GetSingleton();
 		if (f.messengerQuest) {
-			Papyrus::CallMethod(f.messengerQuest, "Quest", "SetStage", 10);
+			Papyrus::CallMethod(f.messengerQuest, "Quest", "SetStage", 20);
 		}
 		messengerPhase_ = MessengerPhase::kLeaving;
 		messengerElapsed_ = 0.0f;
@@ -463,35 +626,37 @@ namespace MM
 		messengerLeaveRetryAccum_ = 0.0f;
 		messengerLeaveLastPos_ = {};
 		messengerLeaveHasPos_ = false;
-		messengerFailCount_.erase(messengerSpouse_);
 
-		auto it = std::ranges::find_if(debts_, [sp = messengerSpouse_](const DivorceDebt& d) {
-			return d.spouse == sp && d.state == DivorceDebt::State::kCourierSent;
-		});
-		if (it != debts_.end() && player) {
-			bool deliveredItem = false;
-			if (f.annulmentNote) {
-				const auto before = ItemCount(player, f.annulmentNote);
-				player->AddObjectToContainer(f.annulmentNote, nullptr, 1, nullptr);
-				if (ItemCount(player, f.annulmentNote) > before) {
-					Native::PlayPickupSound(f.annulmentNote);
-					logger::info("Temple of Mara messenger delivered annulment notice for {} ({} gold)", it->name, it->amount);
-					deliveredItem = true;
-				} else {
-					logger::error("Temple of Mara messenger failed to add annulment notice to player inventory for {} ({} gold); opening debt popup directly",
-						it->name, it->amount);
-				}
-			} else {
-				logger::error("Temple of Mara messenger: annulment notice form (0x832) is null for {} ({} gold); opening debt popup directly",
-					it->name, it->amount);
+		if (auto* msg = messengerRef_ ? RE::TESForm::LookupByID<RE::Actor>(messengerRef_) : nullptr;
+			msg && msg->Is3DLoaded() && !msg->IsDead()) {
+			if (f.messengerByeTopic) {
+				Papyrus::CallMethod(msg, "ObjectReference", "Say", f.messengerByeTopic, static_cast<RE::Actor*>(nullptr), false);
 			}
-			if (!deliveredItem) {
-				pendingPopupSpouse_ = it->spouse;
-				const RE::FormID sp = it->spouse;
-				Later(700ms, [sp]() {
-					Divorce::Get().ShowAnnulmentPopup(sp);
-				});
-			}
+			msg->EvaluatePackage(true, false);
+			Native::EvaluateSoon(messengerRef_);
+		}
+		logger::info("Courier [{:08X}] leaving after choice", messengerRef_);
+	}
+
+	void Divorce::RecordCourierEvasion(DivorceDebt& a_d, const char* a_reason)
+	{
+		++a_d.evasionCount;
+		logger::info("Courier evasion count incremented ({}/{}) for {} (reason: {})",
+			a_d.evasionCount, kMessengerMaxAttempts, a_d.name, a_reason);
+
+		if (a_d.evasionCount >= kMessengerMaxAttempts) {
+			a_d.state = DivorceDebt::State::kCourierAbandoned;
+			a_d.deadlineDay = 0.0f;
+			logger::info("Courier permanently abandoned for {} ({} gold); settle with Maramal or F8",
+				a_d.name, a_d.amount);
+			CleanupMessenger();
+			SyncGlobal();
+			Notify(fmt::format("The courier could not reach you. Settle your annulment for {} ({} gold) with Maramal in Riften or in the F8 menu.",
+				a_d.name, a_d.amount));
+		} else {
+			a_d.state = DivorceDebt::State::kPendingCourier;
+			messengerCooldown_ = kMessengerRetryCooldown;
+			CleanupMessenger();
 		}
 	}
 
@@ -508,11 +673,33 @@ namespace MM
 			: 1e9f;
 
 		const bool loaded = msg && msg->Is3DLoaded();
-		const bool inView = loaded && !playerIndoors && IsInCameraView(msg->GetPosition(), a_player);
+		if (loaded) {
+			messengerEverLoaded_ = true;
+			if (!messengerSnappedOnLoad_) {
+				messengerSnappedOnLoad_ = true;
+				msg->SetPosition(messengerSpawnPos_, true);
+			}
+		}
+		const bool inView = loaded && !playerIndoors && IsInCameraView(msg->GetPosition(), a_player, 12.0f);
+
+		if (messengerPhase_ == MessengerPhase::kWaitingForChoice) {
+			// Stay put while the popup is open / awaiting player's Pay or Refuse decision.
+			auto it = std::ranges::find_if(debts_, [sp = messengerSpouse_](const DivorceDebt& d) {
+				return d.spouse == sp && d.state == DivorceDebt::State::kAwaitingChoice;
+			});
+			if (it == debts_.end() || !Config().divorcePenalties) {
+				StartCourierLeaving();
+				return;
+			}
+			if (!msg || !loaded || playerIndoors || dist > 3500.0f) {
+				CleanupMessenger();
+			}
+			return;
+		}
 
 		if (messengerPhase_ == MessengerPhase::kLeaving) {
 			if (!msg || !loaded || playerIndoors) {
-				logger::info("Despawning departing Temple of Mara messenger (dist={:.0f}, elapsed={:.0f}s, inView={})",
+				logger::info("Despawning departing courier (dist={:.0f}, elapsed={:.0f}s, inView={})",
 					dist, messengerElapsed_, inView);
 				CleanupMessenger();
 				return;
@@ -524,19 +711,9 @@ namespace MM
 			}
 
 			const bool dialogueMenuOpen = ui && ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME);
-			bool inDialogueWithMsg = false;
 			if (dialogueMenuOpen) {
-				if (auto* mtm = RE::MenuTopicManager::GetSingleton()) {
-					if (auto sp = mtm->speaker.get(); sp && sp->GetFormID() == messengerRef_) {
-						inDialogueWithMsg = true;
-					}
-				}
-			}
-
-			if (dialogueMenuOpen || inDialogueWithMsg) {
 				if (messengerElapsed_ >= kMessengerLeaveTimeout) {
-					logger::info("Despawning departing Temple of Mara messenger (dist={:.0f}, elapsed={:.0f}s, inView={}, dialogueOpen=true)",
-						dist, messengerElapsed_, inView);
+					logger::info("Despawning departing courier (timeout while dialogue open)");
 					CleanupMessenger();
 				}
 				return;
@@ -548,13 +725,11 @@ namespace MM
 					messengerLeaveRetryAccum_ = 0.0f;
 					messengerLeaveLastPos_ = msg->GetPosition();
 					messengerLeaveHasPos_ = true;
-					if (auto* q = Forms::Get().messengerQuest; q && q->GetCurrentStageID() < 10) {
-						Papyrus::CallMethod(q, "Quest", "SetStage", 10);
+					if (auto* q = Forms::Get().messengerQuest; q && q->GetCurrentStageID() < 20) {
+						Papyrus::CallMethod(q, "Quest", "SetStage", 20);
 					}
 					msg->EvaluatePackage(true, false);
 					Native::EvaluateSoon(messengerRef_);
-					logger::info("Dialogue closed; applying leave package to Temple of Mara messenger [{:08X}] (dist={:.0f})",
-						messengerRef_, dist);
 				} else {
 					messengerLeaveRetryAccum_ += a_dt;
 					if (messengerLeaveRetryAccum_ >= 3.0f) {
@@ -567,12 +742,10 @@ namespace MM
 						const bool atLeaveMarker = leaveMk && curPos.GetDistance(leaveMk->GetPosition()) < 150.0f;
 						const bool onLeavePkg = msg->GetCurrentPackage() == Forms::Get().messengerLeavePkg;
 						if (!atLeaveMarker && (!onLeavePkg || moved < 25.0f)) {
-							if (auto* q = Forms::Get().messengerQuest; q && q->GetCurrentStageID() < 10) {
-								Papyrus::CallMethod(q, "Quest", "SetStage", 10);
+							if (auto* q = Forms::Get().messengerQuest; q && q->GetCurrentStageID() < 20) {
+								Papyrus::CallMethod(q, "Quest", "SetStage", 20);
 							}
 							msg->EvaluatePackage(true, false);
-							logger::info("Retrying leave package for Temple of Mara messenger [{:08X}] (moved={:.0f}, dist={:.0f}, onLeavePkg={})",
-								messengerRef_, moved, dist, onLeavePkg);
 						}
 					}
 				}
@@ -580,7 +753,7 @@ namespace MM
 
 			const bool outOfSightDone = !inView && (dist > 1100.0f || messengerElapsed_ >= 35.0f);
 			if (outOfSightDone || messengerElapsed_ >= kMessengerLeaveTimeout) {
-				logger::info("Despawning departing Temple of Mara messenger (dist={:.0f}, elapsed={:.0f}s, inView={})",
+				logger::info("Despawning departing courier (dist={:.0f}, elapsed={:.0f}s, inView={})",
 					dist, messengerElapsed_, inView);
 				CleanupMessenger();
 			}
@@ -595,61 +768,49 @@ namespace MM
 			if (!msg || !loaded || playerIndoors || (!inView && dist > 1100.0f)) {
 				CleanupMessenger();
 			} else {
-				if (auto* q = Forms::Get().messengerQuest) Papyrus::CallMethod(q, "Quest", "SetStage", 10);
-				messengerPhase_ = MessengerPhase::kLeaving;
-				messengerElapsed_ = 0.0f;
-				messengerLeaveApplied_ = false;
-				messengerLeaveRetryAccum_ = 0.0f;
-				messengerLeaveHasPos_ = false;
-				msg->EvaluatePackage(true, false);
+				StartCourierLeaving();
 			}
 			return;
 		}
 
-		const bool loadTimedOut = !msg || (!loaded && messengerElapsed_ >= kMessengerLoadGrace);
-		if (loadTimedOut || (msg && msg->IsDead()) || playerIndoors || dist > 3500.0f) {
-			// Player left the area or messenger failed to load/was interrupted before greeting.
-			const RE::FormID sp = messengerSpouse_;
-			const int fails = ++messengerFailCount_[sp];
-			if (fails >= kMessengerMaxAttempts) {
-				if (!popupOpen_ && IsDirectDeliverySafe(a_player)) {
-					logger::info("Temple of Mara messenger interrupted {}/{} times (loaded={}, indoors={}, dist={:.0f}); using direct delivery fallback",
-						fails, kMessengerMaxAttempts, loaded, playerIndoors, dist);
-					messengerFailCount_.erase(sp);
-					CleanupMessenger();
-					DeliverNoticeDirect(a_player, *it, "messenger exceeded retry cap");
-				} else {
-					if (it->state == DivorceDebt::State::kCourierSent) {
-						it->state = DivorceDebt::State::kPendingCourier;
-					}
-					logger::info("Temple of Mara messenger interrupted {}/{} times (loaded={}, indoors={}, dist={:.0f}); holding direct delivery until player is out of combat, dialogue, and weddings",
-						fails, kMessengerMaxAttempts, loaded, playerIndoors, dist);
-					CleanupMessenger();
-				}
-				return;
-			}
-			messengerCooldown_ = kMessengerRetryCooldown;
-			if (it->state == DivorceDebt::State::kCourierSent) {
+		// If the courier never even loaded 3D, that's a failed load — NOT a player evasion.
+		if (!messengerEverLoaded_) {
+			if (!msg || messengerElapsed_ >= kMessengerLoadGrace || playerIndoors) {
+				logger::info("Courier [{:08X}] failed to load 3D (elapsed={:.1f}s, indoors={}); not counting as evasion, retrying in {:.0f}s",
+					messengerRef_, messengerElapsed_, playerIndoors, kMessengerLoadRetryCooldown);
 				it->state = DivorceDebt::State::kPendingCourier;
+				messengerCooldown_ = kMessengerLoadRetryCooldown;
+				CleanupMessenger();
 			}
-			logger::info("Temple of Mara messenger interrupted before greeting ({}/{}, loaded={}, indoors={}, dist={:.0f}); cooling down {:.0f}s",
-				fails, kMessengerMaxAttempts, loaded, playerIndoors, dist, kMessengerRetryCooldown);
-			CleanupMessenger();
+			return;
+		}
+
+		// Courier loaded 3D and was actively pursuing: check for real evasion.
+		if (!msg || !loaded) {
+			RecordCourierEvasion(*it, "courier unloaded during pursuit");
+			return;
+		}
+		if (msg->IsDead()) {
+			RecordCourierEvasion(*it, "courier killed");
+			return;
+		}
+		if (playerIndoors) {
+			RecordCourierEvasion(*it, "player entered interior");
+			return;
+		}
+		if (dist > 3500.0f) {
+			RecordCourierEvasion(*it, "player fled out of range");
 			return;
 		}
 
 		messengerReevalAccum_ += a_dt;
-		if (loaded && messengerReevalAccum_ >= 15.0f) {
+		if (messengerReevalAccum_ >= 15.0f) {
 			messengerReevalAccum_ = 0.0f;
 			msg->EvaluatePackage(true, false);
 		}
 
-		if (messengerElapsed_ >= kMessengerApproachTimeout && !popupOpen_ && IsDirectDeliverySafe(a_player)) {
-			logger::info("Temple of Mara messenger could not reach player after {:.0f}s (dist={:.0f}); using direct delivery fallback",
-				messengerElapsed_, dist);
-			messengerFailCount_.erase(messengerSpouse_);
-			CleanupMessenger();
-			DeliverNoticeDirect(a_player, *it, "messenger could not reach player");
+		if (messengerElapsed_ >= kMessengerApproachTimeout) {
+			RecordCourierEvasion(*it, "approach timeout");
 		}
 	}
 
@@ -657,24 +818,26 @@ namespace MM
 	{
 		std::scoped_lock l(lock_);
 		popupOpen_ = false;
-		pendingPopupSpouse_ = 0;
+		popupConfirmed_ = false;
+		popupRetryCount_ = 0;
+		++popupGen_;
+		popupAbortedSpouses_.clear();
 		sffBlockedPrev_.clear();
 		sffRemindTicks_ = 0;
 		messengerCooldown_ = 0.0f;
-		messengerFailCount_.clear();
 		CleanupMessenger();
 		MigrateLegacyCourierChest();
 		const float now = GameDaysPassed();
 		auto& f = Forms::Get();
-		auto* player = RE::PlayerCharacter::GetSingleton();
-		const bool playerHasNote = player && f.annulmentNote && ItemCount(player, f.annulmentNote) > 0;
 		for (auto& d : debts_) {
-			if (d.state == DivorceDebt::State::kCourierSent && !playerHasNote) {
-				// Hand over any in-flight vanilla courier notice (or interrupted messenger) to the Temple of Mara messenger.
+			if (d.state == DivorceDebt::State::kCourierSent) {
+				// Interrupted mid-approach before delivery: queue a fresh courier attempt.
 				d.state = DivorceDebt::State::kPendingCourier;
 				d.triggerDay = std::min(d.triggerDay, now);
 				d.deadlineDay = 0.0f;
 			}
+			// Note: kAwaitingChoice stays kAwaitingChoice; Update() will re-open the popup once
+			// without spawning a second courier or giving a second notice.
 		}
 		if (Config().divorcePenalties) {
 			pausedAtDay_ = -1.0f;
@@ -691,7 +854,7 @@ namespace MM
 		SyncGlobal();
 	}
 
-	void Divorce::OnDivorced(RE::Actor* a_actor, const std::string& a_name)
+	void Divorce::OnDivorced(RE::Actor* a_actor, const std::string& a_name, std::int32_t a_arrangementGold)
 	{
 		bool created = false;
 		{
@@ -703,26 +866,29 @@ namespace MM
 			if (!player || !f.gold) return;
 
 			const auto id = a_actor->GetFormID();
-			const std::int32_t playerGold = ItemCount(player, f.gold);
-			const std::int32_t halfGold = std::max<std::int32_t>(playerGold / 2, kMinDebtGold);
+			const std::int32_t baseGold = (a_arrangementGold >= 0) ? a_arrangementGold : ItemCount(player, f.gold);
+			const std::int32_t debtAmount = std::max<std::int32_t>(baseGold / 2, kMinDebtGold);
 			const float now = GameDaysPassed();
 
 			// Replace any existing debt for the same ex-spouse cleanly.
 			std::erase_if(debts_, [id](const DivorceDebt& d) { return d.spouse == id; });
+			popupAbortedSpouses_.erase(id);
 
 			DivorceDebt d;
 			d.spouse = id;
 			d.name = a_name;
 			d.state = DivorceDebt::State::kPendingCourier;
-			d.amount = halfGold;
+			d.amount = debtAmount;
 			d.triggerDay = now + kCourierDelayDays;
+			d.evasionCount = 0;
 			debts_.push_back(std::move(d));
 			SyncGlobal();
 			created = true;
 
-			logger::info("Divorce penalty queued for {} [{:08X}]: {} gold (messenger after day {:.2f})",
-				a_name, id, halfGold, now + kCourierDelayDays);
-			Notify(fmt::format("A Temple of Mara messenger will deliver an annulment notice for {} ({} gold).", a_name, halfGold));
+			logger::info("Divorce penalty queued for {} [{:08X}]: {} gold (source={}, baseGold={}, courier after day {:.2f})",
+				a_name, id, debtAmount, a_arrangementGold >= 0 ? "locked-at-arrangement" : "current-gold-fallback",
+				baseGold, now + kCourierDelayDays);
+			Notify(fmt::format("A courier will deliver an annulment notice for {} ({} gold).", a_name, debtAmount));
 		}
 		if (created) Courtship::Get().RefreshGlobals();
 	}
@@ -745,7 +911,7 @@ namespace MM
 			const auto erasedDebt = std::erase_if(debts_, [a_ref](const DivorceDebt& d) { return d.spouse == a_ref; });
 			const auto erasedBlock = blockedExSpouses_.erase(a_ref);
 			sffBlockedPrev_.erase(a_ref);
-			messengerFailCount_.erase(a_ref);
+			popupAbortedSpouses_.erase(a_ref);
 			if (wasCourierSent) RemoveNoticeFromCourierChest();
 			if (restoreFollower && f.potentialFollowerFaction) {
 				if (auto* ex = RE::TESForm::LookupByID<RE::Actor>(a_ref); ex && !ex->IsDead()) {
@@ -781,149 +947,164 @@ namespace MM
 			debts_.clear();
 			blockedExSpouses_.clear();
 			sffBlockedPrev_.clear();
-			messengerFailCount_.clear();
+			popupAbortedSpouses_.clear();
 			messengerCooldown_ = 0.0f;
 			pausedAtDay_ = -1.0f;
 			sffRemindTicks_ = 0;
 			popupOpen_ = false;
-			pendingPopupSpouse_ = 0;
+			popupConfirmed_ = false;
+			popupRetryCount_ = 0;
+			++popupGen_;
+			CleanupMessenger();
 			SyncGlobal();
 			logger::info("Cleared all divorce annulment debts and ex-spouse blocks");
 		}
 		Courtship::Get().RefreshGlobals();
 	}
 
-	void Divorce::OnCourierNoteReceived()
-	{
-		RE::FormID targetSpouse = 0;
-		bool hasOpenPayableDebt = false;
-		{
-			std::scoped_lock l(lock_);
-			for (const auto& d : debts_) {
-				if (d.state == DivorceDebt::State::kCourierSent) {
-					targetSpouse = d.spouse;
-					break;
-				}
-				if (d.state == DivorceDebt::State::kGracePeriod ||
-				    d.state == DivorceDebt::State::kDefaulted ||
-				    d.state == DivorceDebt::State::kRefused) {
-					hasOpenPayableDebt = true;
-				}
-			}
-		}
-		if (!targetSpouse) {
-			// Leftover notice delivered after the debt was already paid or fell back to Maramal.
-			ConsumeOneNotice(RE::PlayerCharacter::GetSingleton());
-			if (hasOpenPayableDebt) {
-				Notify("The annulment notice arrived late - you can settle your open annulment with Maramal or in the F8 menu.");
-			} else {
-				Notify("The annulment notice is outdated and was discarded.");
-			}
-			return;
-		}
-		if (!Config().divorcePenalties) return;
-		// Wait briefly so the courier's dialogue menu can close before showing the settlement popup.
-		Later(700ms, [targetSpouse]() {
-			Divorce::Get().ShowAnnulmentPopup(targetSpouse);
-		});
-	}
-
 	void Divorce::ShowAnnulmentPopup(RE::FormID a_spouse)
 	{
 		std::scoped_lock l(lock_);
-		if (popupOpen_ || !Config().divorcePenalties) {
-			if (pendingPopupSpouse_ == a_spouse) pendingPopupSpouse_ = 0;
-			return;
-		}
+		if (popupOpen_ || !Config().divorcePenalties) return;
+
 		auto it = std::ranges::find_if(debts_, [a_spouse](const DivorceDebt& d) {
-			return d.spouse == a_spouse && d.state == DivorceDebt::State::kCourierSent;
-		});
-		if (it == debts_.end()) {
-			if (pendingPopupSpouse_ == a_spouse) pendingPopupSpouse_ = 0;
-			return;
-		}
-
-		if (PlayerBusy()) {
-			pendingPopupSpouse_ = a_spouse;
-			Later(1000ms, [a_spouse]() { Divorce::Get().ShowAnnulmentPopup(a_spouse); });
-			return;
-		}
-		if (pendingPopupSpouse_ == a_spouse) pendingPopupSpouse_ = 0;
-
-		auto& f = Forms::Get();
-		auto* player = RE::PlayerCharacter::GetSingleton();
-		if (!player || !f.gold) return;
-
-		const std::int32_t playerGold = ItemCount(player, f.gold);
-		const bool canPayNow = playerGold >= it->amount;
-		const std::int32_t refusedAmt = RefusalAmount(it->amount);
-
-		const std::string body = fmt::format(
-			"Notice of Marital Annulment\n\n"
-			"On behalf of {}, the Temple of Mara claims half of your gold ({} gold) as marital settlement.\n\n"
-			"Pay now to settle cleanly, or ask Maramal for 3 days to pay (missing the deadline brings hired thugs until you pay {}).\n\n"
-			"Refusing is final: {} will never remarry or follow you again (even if you pay later), hired thugs will hunt you in the wilderness, "
-			"and calling off the thugs later will cost {} gold (50% more).",
-			it->name, it->amount, it->amount, it->name, refusedAmt);
-
-		std::vector<std::string> buttons;
-		if (canPayNow) {
-			buttons.push_back(fmt::format("Pay Now ({} gold)", it->amount));
-		}
-		const auto cancelIdx = static_cast<std::int32_t>(buttons.size());
-		buttons.push_back(fmt::format("Pay Maramal within 3 days ({} gold)", it->amount));
-		buttons.push_back(fmt::format("Refuse to Pay (permanent; {} gold later)", refusedAmt));
-
-		popupOpen_ = true;
-		if (!ShowChoiceBox(body, buttons, [a_spouse, canPayNow](std::uint8_t idx) {
-				Divorce::Get().HandlePopupChoice(a_spouse, canPayNow, idx);
-			}, cancelIdx)) {
-			popupOpen_ = false;
-			logger::warn("Could not open annulment message box; defaulting to 3-day Maramal grace period");
-			ConsumeOneNotice(player);
-			it->state = DivorceDebt::State::kGracePeriod;
-			it->deadlineDay = GameDaysPassed() + kMaramalGraceDays;
-			SyncGlobal();
-		}
-	}
-
-	void Divorce::HandlePopupChoice(RE::FormID a_spouse, bool a_hadEnoughGold, std::uint8_t a_choice)
-	{
-		std::scoped_lock l(lock_);
-		popupOpen_ = false;
-		auto it = std::ranges::find_if(debts_, [a_spouse](const DivorceDebt& d) {
-			return d.spouse == a_spouse && d.state == DivorceDebt::State::kCourierSent;
+			return d.spouse == a_spouse && d.state == DivorceDebt::State::kAwaitingChoice;
 		});
 		if (it == debts_.end()) return;
+		if (popupAbortedSpouses_.contains(a_spouse)) return;
 
-		// Remove the delivered notice once a choice is made so it cannot trigger a popup on a future divorce.
-		ConsumeOneNotice(RE::PlayerCharacter::GetSingleton());
+		auto* ui = RE::UI::GetSingleton();
+		if (!ui || ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME) || ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME)) {
+			Later(150ms, [a_spouse]() { Divorce::Get().ShowAnnulmentPopup(a_spouse); });
+			return;
+		}
 
-		// Map button index: if canPayNow -> 0=PayNow, 1=Grace3Days, 2=Refuse; else -> 0=Grace3Days, 1=Refuse.
-		const int action = a_hadEnoughGold ? static_cast<int>(a_choice) : static_cast<int>(a_choice) + 1;
+		const std::int32_t refusedAmt = RefusalAmount(it->amount);
+		const std::string body = fmt::format(
+			"Notice of Marital Annulment\n\n"
+			"Settlement owed to {}: {} gold.\n\n"
+			"Refusing is final: {} will never remarry or follow you again, hired thugs will hunt you in the wilderness, "
+			"and calling them off later costs {} gold (+50%).",
+			it->name, it->amount, it->name, refusedAmt);
 
-		if (action == 0) {
-			if (!PayDebt(a_spouse, false)) {
-				// Gold changed between popup open and click: fall back to 3-day grace period.
-				it->state = DivorceDebt::State::kGracePeriod;
-				it->deadlineDay = GameDaysPassed() + kMaramalGraceDays;
-				SyncGlobal();
-				Notify(fmt::format("Not enough gold right now. You have 3 days to pay {} gold to Maramal (bring the full amount, or pay via the F8 menu).", it->amount));
+		const std::vector<std::string> buttons = {
+			fmt::format("Pay ({} gold)", it->amount),
+			"Refuse to pay",
+		};
+
+		const auto gen = ++popupGen_;
+		popupOpen_ = true;
+		popupConfirmed_ = false;
+
+		logger::info("Popup requested for {} ({} gold, attempt {}/{})",
+			it->name, it->amount, popupRetryCount_ + 1, kPopupMaxAttempts);
+
+		if (!ShowChoiceBox(body, buttons, [a_spouse](std::uint8_t idx) {
+				Divorce::Get().HandlePopupChoice(a_spouse, idx);
+			}, -1)) {
+			popupOpen_ = false;
+			++popupRetryCount_;
+			logger::error("ShowChoiceBox failed to queue for {} (attempt {}/{})", it->name, popupRetryCount_, kPopupMaxAttempts);
+			if (popupRetryCount_ >= kPopupMaxAttempts) {
+				popupRetryCount_ = 0;
+				popupAbortedSpouses_.insert(a_spouse);
+				Notify("Could not open the annulment popup. Please settle your debt in the F8 mod window.");
+				StartCourierLeaving();
+			} else {
+				Later(500ms, [a_spouse]() { Divorce::Get().ShowAnnulmentPopup(a_spouse); });
 			}
 			return;
 		}
-		if (action == 1) {
-			it->state = DivorceDebt::State::kGracePeriod;
-			it->deadlineDay = GameDaysPassed() + kMaramalGraceDays;
-			SyncGlobal();
-			logger::info("Annulment for {} deferred to Maramal (3 days, {} gold)", it->name, it->amount);
-			Notify(fmt::format("You have 3 days to pay {} gold to Maramal (bring the full amount, or pay via the F8 menu) to settle your annulment with {}.",
-				it->amount, it->name));
-			return;
-		}
 
-		// Refused (explicitly clicked "Refuse to Pay")
-		RefuseDebt(*it);
+		// Watchdog: verify MessageBoxMenu actually opened after a short grace delay.
+		Later(500ms, [gen, a_spouse]() {
+			Divorce::Get().VerifyAnnulmentPopupOpen(gen, a_spouse);
+		});
+	}
+
+	void Divorce::VerifyAnnulmentPopupOpen(std::uint64_t a_gen, RE::FormID a_spouse)
+	{
+		bool shouldRetry = false;
+		{
+			std::scoped_lock l(lock_);
+			if (!popupOpen_ || popupGen_ != a_gen) return;
+
+			auto* ui = RE::UI::GetSingleton();
+			if (ui && ui->IsMenuOpen(RE::MessageBoxMenu::MENU_NAME)) {
+				popupConfirmed_ = true;
+				popupRetryCount_ = 0;
+				logger::info("Popup confirmed open for spouse [{:08X}]", a_spouse);
+				return;
+			}
+
+			// MessageBoxMenu did not open! Clear flag and retry up to kPopupMaxAttempts.
+			popupOpen_ = false;
+			popupConfirmed_ = false;
+			++popupRetryCount_;
+			logger::error("Popup watchdog: MessageBoxMenu not open after 500ms for [{:08X}] (attempt {}/{})",
+				a_spouse, popupRetryCount_, kPopupMaxAttempts);
+
+			if (popupRetryCount_ >= kPopupMaxAttempts) {
+				popupRetryCount_ = 0;
+				popupAbortedSpouses_.insert(a_spouse);
+				Notify("Could not open the annulment popup. Please settle your debt in the F8 mod window.");
+				StartCourierLeaving();
+				return;
+			}
+			shouldRetry = true;
+		}
+		if (shouldRetry) {
+			Later(500ms, [a_spouse]() { Divorce::Get().ShowAnnulmentPopup(a_spouse); });
+		}
+	}
+
+	void Divorce::HandlePopupChoice(RE::FormID a_spouse, std::uint8_t a_choice)
+	{
+		bool requeue = false;
+		{
+			std::scoped_lock l(lock_);
+			popupOpen_ = false;
+			popupConfirmed_ = false;
+			popupRetryCount_ = 0;
+			++popupGen_;
+
+			auto it = std::ranges::find_if(debts_, [a_spouse](const DivorceDebt& d) {
+				return d.spouse == a_spouse && d.state == DivorceDebt::State::kAwaitingChoice;
+			});
+			if (it == debts_.end()) return;
+
+			if (a_choice == 0) {
+				logger::info("Button pressed: index=0 (Pay) for {} ({} gold)", it->name, it->amount);
+				auto& f = Forms::Get();
+				auto* player = RE::PlayerCharacter::GetSingleton();
+				const std::int32_t playerGold = (player && f.gold) ? ItemCount(player, f.gold) : 0;
+				if (playerGold < it->amount) {
+					const std::int32_t missing = it->amount - playerGold;
+					it->state = DivorceDebt::State::kGracePeriod;
+					it->deadlineDay = GameDaysPassed() + kMaramalGraceDays;
+					SyncGlobal();
+					logger::info("Insufficient gold for {} (have {}, need {}, missing {}); moved to 3-day Maramal grace period",
+						it->name, playerGold, it->amount, missing);
+					Notify(fmt::format("You need {} more gold ({} total) to settle your annulment with {}. You have 3 days to pay Maramal (or via the F8 menu).",
+						missing, it->amount, it->name));
+					StartCourierLeaving();
+				} else {
+					PayDebt(a_spouse, false);
+					StartCourierLeaving();
+				}
+			} else if (a_choice == 1) {
+				logger::info("Button pressed: index=1 (Refuse) for {} ({} gold)", it->name, it->amount);
+				RefuseDebt(*it);
+				StartCourierLeaving();
+			} else {
+				// Cancel key (Esc/Tab/B) or unexpected index: never treat as refusal; re-queue the choice.
+				logger::info("Button pressed: index={} (cancel/unexpected) for {}; re-queuing popup", a_choice, it->name);
+				requeue = true;
+			}
+		}
+		if (requeue) {
+			Later(100ms, [a_spouse]() { Divorce::Get().ShowAnnulmentPopup(a_spouse); });
+		}
 	}
 
 	bool Divorce::PayDebt(RE::FormID a_spouse, bool a_viaMaramal)
@@ -939,8 +1120,9 @@ namespace MM
 
 			const std::int32_t playerGold = ItemCount(player, f.gold);
 			if (playerGold < it->amount) {
-				Notify(fmt::format("You need {} gold to settle your annulment with {} (you have {}).",
-					it->amount, it->name, playerGold));
+				const std::int32_t missing = it->amount - playerGold;
+				Notify(fmt::format("You need {} more gold ({} total) to settle your annulment with {}.",
+					missing, it->amount, it->name));
 				return false;
 			}
 
@@ -956,17 +1138,16 @@ namespace MM
 			if (ex && !ex->IsDead()) {
 				ex->AddObjectToContainer(f.gold, nullptr, amount, nullptr);
 			}
-			const bool hadPlayerNotice = f.annulmentNote && ItemCount(player, f.annulmentNote) > 0;
-			if (hadPlayerNotice) {
-				ConsumeOneNotice(player);
-			} else if (prevState == DivorceDebt::State::kCourierSent) {
-				if (RemoveNoticeFromCourierChest()) {
-					logger::info("Removed undelivered annulment notice from WICourierContainer after early payment for {}", name);
-				}
+			if (prevState == DivorceDebt::State::kCourierSent) {
+				RemoveNoticeFromCourierChest();
 			}
 
 			debts_.erase(it);
-			messengerFailCount_.erase(a_spouse);
+			popupAbortedSpouses_.erase(a_spouse);
+
+			if (messengerSpouse_ == a_spouse && messengerPhase_ == MessengerPhase::kApproaching) {
+				StartCourierLeaving();
+			}
 
 			if (prevState == DivorceDebt::State::kDefaulted) {
 				// Missed deadline (never refused): paying lifts the ban and restores pre-ban factions.
@@ -1035,7 +1216,11 @@ namespace MM
 				const float hrs = std::max(0.0f, (d->triggerDay - now) * 24.0f);
 				detail = fmt::format("notice in ~{:.0f} h", hrs);
 			} else if (d->state == DivorceDebt::State::kCourierSent) {
-				detail = "notice on the way";
+				detail = "courier on the way";
+			} else if (d->state == DivorceDebt::State::kAwaitingChoice) {
+				detail = "awaiting decision";
+			} else if (d->state == DivorceDebt::State::kCourierAbandoned) {
+				detail = "settle with Maramal";
 			} else if (d->state == DivorceDebt::State::kGracePeriod) {
 				const float hrs = std::max(0.0f, (d->deadlineDay - now) * 24.0f);
 				detail = fmt::format("{:.0f} h left", hrs);
@@ -1066,13 +1251,37 @@ namespace MM
 
 		const auto cancelIdx = static_cast<std::int32_t>(buttons.size());
 		buttons.push_back("Not right now");
+		const auto gen = ++popupGen_;
 		popupOpen_ = true;
+		popupConfirmed_ = false;
+		logger::info("Popup requested: Maramal settlement ({} payable debt(s))", affordableIds.size());
 		if (!ShowChoiceBox(body, buttons, [choices = std::move(affordableIds)](std::uint8_t idx) {
 				Divorce::Get().HandleMaramalChoice(choices, idx);
 			}, cancelIdx)) {
 			popupOpen_ = false;
-			Notify("Could not open the annulment menu. You can settle in the F8 menu.");
+			logger::error("ShowChoiceBox failed for Maramal settlement");
+			Notify("Could not open the annulment menu. Please settle your debt in the F8 mod window.");
+			return;
 		}
+		Later(500ms, [gen]() {
+			Divorce::Get().VerifyMaramalPopupOpen(gen);
+		});
+	}
+
+	void Divorce::VerifyMaramalPopupOpen(std::uint64_t a_gen)
+	{
+		std::scoped_lock l(lock_);
+		if (!popupOpen_ || popupGen_ != a_gen) return;
+		auto* ui = RE::UI::GetSingleton();
+		if (ui && ui->IsMenuOpen(RE::MessageBoxMenu::MENU_NAME)) {
+			popupConfirmed_ = true;
+			logger::info("Popup confirmed open: Maramal settlement");
+			return;
+		}
+		popupOpen_ = false;
+		popupConfirmed_ = false;
+		logger::error("Popup watchdog: Maramal settlement MessageBoxMenu not open after 500ms");
+		Notify("Could not open the annulment popup. Please settle your debt in the F8 mod window.");
 	}
 
 	void Divorce::HandleMaramalChoice(std::vector<RE::FormID> a_choices, std::uint8_t a_idx)
@@ -1080,7 +1289,10 @@ namespace MM
 		{
 			std::scoped_lock l(lock_);
 			popupOpen_ = false;
+			popupConfirmed_ = false;
+			++popupGen_;
 		}
+		logger::info("Button pressed: Maramal settlement index={} (choices={})", a_idx, a_choices.size());
 		if (a_idx < a_choices.size()) {
 			PayDebt(a_choices[a_idx], true);
 		}
@@ -1244,7 +1456,7 @@ namespace MM
 			const std::int32_t amount = it->amount;
 			if (it->state == DivorceDebt::State::kCourierSent) RemoveNoticeFromCourierChest();
 			debts_.erase(it);
-			messengerFailCount_.erase(id);
+			popupAbortedSpouses_.erase(id);
 			SyncGlobal();
 			cleared = true;
 
@@ -1364,7 +1576,7 @@ namespace MM
 			if (auto* ex = RE::TESForm::LookupByID<RE::Actor>(it->spouse); ex && ex->IsDead() && !ex->Is3DLoaded()) {
 				logger::info("Unloaded ex-spouse {} [{:08X}] found dead during tick: clearing annulment debt", it->name, it->spouse);
 				if (it->state == DivorceDebt::State::kCourierSent) RemoveNoticeFromCourierChest();
-				messengerFailCount_.erase(it->spouse);
+				popupAbortedSpouses_.erase(it->spouse);
 				it = debts_.erase(it);
 				clearedUnloadedDead = true;
 			} else {
@@ -1381,12 +1593,8 @@ namespace MM
 		for (auto& d : debts_) {
 			switch (d.state) {
 			case DivorceDebt::State::kPendingCourier:
-				if (auto fcIt = messengerFailCount_.find(d.spouse);
-				    fcIt != messengerFailCount_.end() && fcIt->second >= kMessengerMaxAttempts) {
-					if (!popupOpen_ && IsDirectDeliverySafe(player)) {
-						messengerFailCount_.erase(fcIt);
-						DeliverNoticeDirect(player, d, "messenger exceeded retry cap");
-					}
+				if (d.evasionCount >= kMessengerMaxAttempts) {
+					d.state = DivorceDebt::State::kCourierAbandoned;
 				} else if (now >= d.triggerDay && messengerPhase_ == MessengerPhase::kIdle &&
 				           messengerCooldown_ <= 0.0f && !popupOpen_ && IsSettlementOutdoorsSafe(player)) {
 					const auto res = SpawnMessenger(d);
@@ -1394,22 +1602,24 @@ namespace MM
 						messengerCooldown_ = kMessengerDeferCooldown;
 					} else if (res == SpawnResult::kFailed) {
 						messengerCooldown_ = kMessengerRetryCooldown;
-						if (++messengerFailCount_[d.spouse] >= kMessengerMaxAttempts && IsDirectDeliverySafe(player)) {
-							messengerFailCount_.erase(d.spouse);
-							DeliverNoticeDirect(player, d, "messenger spawn failed");
-						}
 					}
 				}
 				break;
 			case DivorceDebt::State::kCourierSent:
-				// If the player already has the notice in inventory (e.g. saved mid-delivery), show popup.
-				if (!popupOpen_ && player && f.annulmentNote && ItemCount(player, f.annulmentNote) > 0 && !PlayerBusy()) {
-					ShowAnnulmentPopup(d.spouse);
-				} else if (messengerPhase_ == MessengerPhase::kIdle && !popupOpen_ && pendingPopupSpouse_ != d.spouse &&
-				           player && (!f.annulmentNote || ItemCount(player, f.annulmentNote) == 0)) {
-					// No active messenger and no note in inventory: hand back to messenger queue.
+				// No active courier approaching: hand back to pending queue (does not inspect inventory).
+				if (messengerPhase_ == MessengerPhase::kIdle) {
 					d.state = DivorceDebt::State::kPendingCourier;
 				}
+				break;
+			case DivorceDebt::State::kAwaitingChoice:
+				// Persisted delivered-waiting-for-choice state (e.g. after save/load):
+				// re-open popup once when player is not busy, without spawning a courier or giving another notice.
+				if (!popupOpen_ && !popupAbortedSpouses_.contains(d.spouse) && !PlayerBusy()) {
+					ShowAnnulmentPopup(d.spouse);
+				}
+				break;
+			case DivorceDebt::State::kCourierAbandoned:
+				// Permanently stopped courier: marriage block only, no thugs, no deadline; settle via Maramal or F8.
 				break;
 			case DivorceDebt::State::kGracePeriod:
 				if (now >= d.deadlineDay) {
@@ -1478,6 +1688,7 @@ namespace MM
 			a_intfc->WriteRecordData(d.nextThugDay);
 			a_intfc->WriteRecordData(static_cast<std::uint8_t>(d.hadMarriageFaction ? 1 : 0));
 			a_intfc->WriteRecordData(static_cast<std::uint8_t>(d.hadFollowerFaction ? 1 : 0));
+			a_intfc->WriteRecordData(d.evasionCount);
 		}
 		a_intfc->WriteRecordData(static_cast<std::uint32_t>(blockedExSpouses_.size()));
 		for (auto id : blockedExSpouses_) {
@@ -1491,7 +1702,7 @@ namespace MM
 	{
 		std::scoped_lock l(lock_);
 		Revert();
-		if (a_version != 1 && a_version != 2 && a_version != 3) return;
+		if (a_version != 4) return;
 		auto resolve = [&](RE::FormID a_old) -> RE::FormID {
 			RE::FormID id = 0;
 			return a_old && a_intfc->ResolveFormID(a_old, id) ? id : 0;
@@ -1501,6 +1712,7 @@ namespace MM
 		for (std::uint32_t i = 0; i < n && i < 256; ++i) {
 			RE::FormID raw = 0;
 			std::int32_t st = 0;
+			std::uint8_t hadM = 0, hadF = 0;
 			DivorceDebt d;
 			a_intfc->ReadRecordData(raw);
 			d.name = ReadString(a_intfc);
@@ -1509,18 +1721,14 @@ namespace MM
 			a_intfc->ReadRecordData(d.triggerDay);
 			a_intfc->ReadRecordData(d.deadlineDay);
 			a_intfc->ReadRecordData(d.nextThugDay);
-			if (a_version >= 2) {
-				std::uint8_t hadM = 0, hadF = 0;
-				a_intfc->ReadRecordData(hadM);
-				a_intfc->ReadRecordData(hadF);
-				d.hadMarriageFaction = hadM != 0;
-				d.hadFollowerFaction = hadF != 0;
-			}
+			a_intfc->ReadRecordData(hadM);
+			a_intfc->ReadRecordData(hadF);
+			a_intfc->ReadRecordData(d.evasionCount);
+			d.hadMarriageFaction = hadM != 0;
+			d.hadFollowerFaction = hadF != 0;
 			if (const auto id = resolve(raw)) {
 				d.spouse = id;
-				// v1 stored only states 0..3; v1 kDefaulted (3) maps to missed-deadline kDefaulted.
-				const std::int32_t maxSt = a_version >= 2 ? 4 : 3;
-				d.state = static_cast<DivorceDebt::State>(std::clamp(st, 0, maxSt));
+				d.state = static_cast<DivorceDebt::State>(std::clamp(st, 0, 6));
 				debts_.push_back(std::move(d));
 			}
 		}
@@ -1530,13 +1738,11 @@ namespace MM
 			a_intfc->ReadRecordData(raw);
 			if (const auto id = resolve(raw)) blockedExSpouses_.insert(id);
 		}
-		if (a_version >= 3) {
-			RE::FormID rawMsg = 0, rawMk = 0;
-			a_intfc->ReadRecordData(rawMsg);
-			a_intfc->ReadRecordData(rawMk);
-			messengerRef_ = resolve(rawMsg);
-			leaveMarkerRef_ = resolve(rawMk);
-		}
+		RE::FormID rawMsg = 0, rawMk = 0;
+		a_intfc->ReadRecordData(rawMsg);
+		a_intfc->ReadRecordData(rawMk);
+		messengerRef_ = resolve(rawMsg);
+		leaveMarkerRef_ = resolve(rawMk);
 	}
 
 	void Divorce::Revert()
@@ -1545,14 +1751,21 @@ namespace MM
 		debts_.clear();
 		blockedExSpouses_.clear();
 		sffBlockedPrev_.clear();
+		popupAbortedSpouses_.clear();
 		pausedAtDay_ = -1.0f;
 		sffRemindTicks_ = 0;
 		popupOpen_ = false;
-		pendingPopupSpouse_ = 0;
+		popupConfirmed_ = false;
+		popupRetryCount_ = 0;
+		++popupGen_;
 		messengerPhase_ = MessengerPhase::kIdle;
 		messengerRef_ = 0;
 		leaveMarkerRef_ = 0;
 		messengerSpouse_ = 0;
+		messengerSpawnPos_ = {};
+		messengerEverLoaded_ = false;
+		messengerSnappedOnLoad_ = false;
+		messengerTalkedToPlayer_ = false;
 		messengerElapsed_ = 0.0f;
 		messengerCooldown_ = 0.0f;
 		messengerReevalAccum_ = 0.0f;
@@ -1560,6 +1773,5 @@ namespace MM
 		messengerLeaveRetryAccum_ = 0.0f;
 		messengerLeaveLastPos_ = {};
 		messengerLeaveHasPos_ = false;
-		messengerFailCount_.clear();
 	}
 }

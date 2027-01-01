@@ -465,6 +465,7 @@ namespace MM
 		gatheringCloseTriggered_ = false;
 		missingPrincipalNotified_ = false;
 		arrangedBlockLogged_ = false;
+		debtHoldNotified_ = false;
 		deferredPlace_.clear();
 		strippedHomeSpouses_.clear();
 		ClearPreviewOrbs();
@@ -482,8 +483,10 @@ namespace MM
 			// engagement from an older version (or the quest was stopped): rebuild it
 			logger::info("Engagement found but the wedding quest isn't running: starting it again");
 			const auto keep = stage_;
+			const auto keepGold = arrangementGold_;
 			stage_ = Stage::kNone;
-			Engage(Fiance());
+			Engage(Fiance(), true);
+			arrangementGold_ = keepGold;
 			if (keep >= Stage::kArranged) Later(2500ms, []() { Courtship::Get().Arrange(); });
 		}
 		SyncGlobals();
@@ -494,7 +497,18 @@ namespace MM
 	void Courtship::RefreshGlobals()
 	{
 		std::scoped_lock l(lock_);
+		if (!Divorce::Get().HasOpenDebt()) {
+			debtHoldNotified_ = false;
+		}
 		SyncGlobals();
+	}
+
+	std::int32_t Courtship::TakeVanillaArrangementGold()
+	{
+		std::scoped_lock l(lock_);
+		const std::int32_t gold = vanillaArrangementGold_;
+		vanillaArrangementGold_ = -1;
+		return gold;
 	}
 
 	void Courtship::SyncGlobals()
@@ -601,7 +615,7 @@ namespace MM
 	{
 		std::scoped_lock l(lock_);
 		if (Divorce::Get().HasOpenDebt()) {
-			Notify("Settle your open marital annulment before buying a new wedding permission.");
+			Notify(fmt::format("Cannot buy wedding permission. {}", Divorce::Get().DebtBlockSummary()));
 			SyncGlobals();
 			return;
 		}
@@ -618,16 +632,24 @@ namespace MM
 		Notify(fmt::format("You donated {} gold to the Temple of Mara. You may propose to someone new.", price));
 	}
 
-	void Courtship::Engage(RE::Actor* a_actor)
+	void Courtship::Engage(RE::Actor* a_actor, bool a_bypassDebtCheck)
 	{
 		std::scoped_lock l(lock_);
 		auto& f = Forms::Get();
 		if (!a_actor) return;
+		if (!a_bypassDebtCheck && Divorce::Get().HasOpenDebt()) {
+			Notify(fmt::format("Cannot propose right now. {}", Divorce::Get().DebtBlockSummary()));
+			SyncGlobals();
+			return;
+		}
 		if (fiance_ == a_actor->GetFormID() && stage_ >= Stage::kEngaged) return;
 		if (fiance_ && fiance_ != a_actor->GetFormID() && Fiance()) return;
 		fiance_ = a_actor->GetFormID();
 		stage_ = Stage::kEngaged;
 		permission_ = false;
+		if (!a_bypassDebtCheck) {
+			arrangementGold_ = -1;
+		}
 		guests_.clear();
 		guestSlots_.clear();
 		guestNames_.clear();
@@ -981,6 +1003,11 @@ namespace MM
 		auto& f = Forms::Get();
 		auto* lover = Fiance();
 		if (!lover || stage_ != Stage::kEngaged) return;
+		if (Divorce::Get().HasOpenDebt()) {
+			Notify(fmt::format("Cannot arrange a wedding right now. {}", Divorce::Get().DebtBlockSummary()));
+			SyncGlobals();
+			return;
+		}
 		std::array<RE::TESObjectREFR*, 6> m{};
 		const int venue = std::clamp(plannedVenue_, 0, static_cast<int>(venues_.size()));
 		if (!ResolveVenue(venue, m)) {
@@ -1040,9 +1067,16 @@ namespace MM
 			guestSlots_.push_back(slot);
 			guestNames_.emplace_back(g.name, g.why);
 		}
+		if (arrangementGold_ < 0) {
+			if (auto* player = RE::PlayerCharacter::GetSingleton(); player && f.gold) {
+				arrangementGold_ = ItemCount(player, f.gold);
+				logger::info("Locked annulment base gold at wedding arrangement: {} gold", arrangementGold_);
+			}
+		}
 		ceremonyDay_ = std::floor(GameDaysPassed()) + 1.0f;
 		stage_ = Stage::kArranged;
 		arrangedBlockLogged_ = false;
+		debtHoldNotified_ = false;
 		QuestStage(Forms::Stage::Arranged);
 		Objective(10, true);
 		Objective(20, false);
@@ -1720,6 +1754,13 @@ namespace MM
 
 	void Courtship::BeginGathering()
 	{
+		if (Divorce::Get().HasOpenDebt()) {
+			if (!debtHoldNotified_) {
+				debtHoldNotified_ = true;
+				Notify(fmt::format("Your wedding is on hold. {}", Divorce::Get().DebtBlockSummary()));
+			}
+			return;
+		}
 		ClearPreviewOrbs();
 		stage_ = Stage::kGathering;
 		waited_ = 0.0f;
@@ -1730,6 +1771,7 @@ namespace MM
 		gatheringCloseTriggered_ = false;
 		missingPrincipalNotified_ = false;
 		arrangedBlockLogged_ = false;
+		debtHoldNotified_ = false;
 		deferredPlace_.clear();
 		strippedHomeSpouses_.clear();
 		officiantLastPos_ = {};
@@ -2100,6 +2142,7 @@ namespace MM
 		gatheringCloseTriggered_ = false;
 		missingPrincipalNotified_ = false;
 		arrangedBlockLogged_ = false;
+		debtHoldNotified_ = false;
 		deferredPlace_.clear();
 		strippedHomeSpouses_.clear();
 		officiantLastPos_ = {};
@@ -2439,7 +2482,9 @@ namespace MM
 		if (a_married) Objective(20, true);
 		SetRank(lover, f.fianceFaction, -1);
 		if (a_married) {
-			Spouses::Get().Marry(lover, true);
+			const std::int32_t lockedGold = arrangementGold_;
+			arrangementGold_ = -1;
+			Spouses::Get().Marry(lover, true, lockedGold);
 			if (f.bondOfMatrimony) {
 				if (auto* player = RE::PlayerCharacter::GetSingleton()) {
 					player->AddObjectToContainer(f.bondOfMatrimony, nullptr, 1, nullptr);
@@ -2487,6 +2532,8 @@ namespace MM
 		sitterClock_ = 0.0f;
 		ceremonySpouse_ = 0;
 		fiance_ = 0;
+		arrangementGold_ = -1;
+		debtHoldNotified_ = false;
 		stage_ = Stage::kNone;
 		deferredPlace_.clear();
 		permission_ = false;
@@ -2590,6 +2637,8 @@ namespace MM
 		sitterClock_ = 0.0f;
 		ceremonySpouse_ = 0;
 		fiance_ = 0;
+		arrangementGold_ = -1;
+		debtHoldNotified_ = false;
 		stage_ = Stage::kNone;
 		deferredPlace_.clear();
 		SyncGlobals();
@@ -2620,6 +2669,21 @@ namespace MM
 			if (!a || a->IsDead()) {
 				if (a) Notify(fmt::format("Your betrothed, {}, has died.", a->GetDisplayFullName()));
 				ClearEngagement(false);
+			}
+		}
+		{
+			auto& f = Forms::Get();
+			auto* fin = FinSpouse(f.fin);
+			const int rmStage = f.marriage && Running(f.marriage) ? f.marriage->GetCurrentStageID() : 0;
+			const bool vanillaArranged = !fin && ((rmStage >= 30 && rmStage < 100) ||
+				(f.wedding && Running(f.wedding) && f.wedding->GetCurrentStageID() < 100));
+			if (vanillaArranged) {
+				if (vanillaArrangementGold_ < 0 && player && f.gold) {
+					vanillaArrangementGold_ = ItemCount(player, f.gold);
+					logger::info("Locked annulment base gold at vanilla wedding arrangement: {} gold", vanillaArrangementGold_);
+				}
+			} else if (!fin && rmStage < 30 && (!f.wedding || !Running(f.wedding))) {
+				vanillaArrangementGold_ = -1;
 			}
 		}
 		SyncGlobals();
@@ -2677,8 +2741,14 @@ namespace MM
 					? (player->GetParentCell() == venueCell && playerDist < kLeaveDistance)
 					: (rawDist < kOutdoorStartDistance);
 				if (playerAtVenue) {
-					if (venueCell && venueCell->IsAttached() && !PlayerBusy()) {
+					if (Divorce::Get().HasOpenDebt()) {
+						if (!debtHoldNotified_) {
+							debtHoldNotified_ = true;
+							Notify(fmt::format("Your wedding is on hold. {}", Divorce::Get().DebtBlockSummary()));
+						}
+					} else if (venueCell && venueCell->IsAttached() && !PlayerBusy()) {
 						arrangedBlockLogged_ = false;
+						debtHoldNotified_ = false;
 						BeginGathering();
 					} else if (!arrangedBlockLogged_ && (!venueCell || !venueCell->IsAttached())) {
 						arrangedBlockLogged_ = true;
@@ -2690,6 +2760,7 @@ namespace MM
 					}
 				} else {
 					arrangedBlockLogged_ = false;
+					debtHoldNotified_ = false;
 				}
 			}
 			break;
@@ -3368,6 +3439,8 @@ namespace MM
 		a_intfc->WriteRecordData(static_cast<std::uint32_t>(totalPrayer));
 		for (auto id : disabledPrayerMarkers_) a_intfc->WriteRecordData(id);
 		for (auto id : pendingRestorePrayerMarkers_) a_intfc->WriteRecordData(id);
+		a_intfc->WriteRecordData(arrangementGold_);
+		a_intfc->WriteRecordData(vanillaArrangementGold_);
 	}
 
 	void Courtship::Load(SKSE::SerializationInterface* a_intfc, std::uint32_t a_version)
@@ -3388,7 +3461,7 @@ namespace MM
 			stage_ = fiance_ ? Stage::kEngaged : Stage::kNone;   // 1.x weddings are arranged again with the planner
 			return;
 		}
-		if (a_version != 3 && a_version != 4 && a_version != 5 && a_version != 6 && a_version != 7) return;
+		if (a_version != 8) return;
 		std::int32_t st = 0, planned = 0, venue = 0;
 		std::uint8_t perm = 0;
 		a_intfc->ReadRecordData(old);
@@ -3467,6 +3540,10 @@ namespace MM
 				if (const auto id = resolve(raw)) disabledPrayerMarkers_.push_back(id);
 			}
 		}
+		if (a_version >= 8) {
+			a_intfc->ReadRecordData(arrangementGold_);
+			a_intfc->ReadRecordData(vanillaArrangementGold_);
+		}
 	}
 
 	void Courtship::Revert()
@@ -3481,6 +3558,9 @@ namespace MM
 		plannedVenue_ = 0;
 		officiant_ = 0;
 		venue_ = 0;
+		arrangementGold_ = -1;
+		vanillaArrangementGold_ = -1;
+		debtHoldNotified_ = false;
 		guests_.clear();
 		guestSlots_.clear();
 		guestNames_.clear();

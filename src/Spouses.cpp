@@ -413,7 +413,7 @@ namespace MM
 		return { marriageable_.begin(), marriageable_.end() };
 	}
 
-	Spouse& Spouses::Register(RE::Actor* a_actor, bool a_apply)
+	Spouse& Spouses::Register(RE::Actor* a_actor, bool a_apply, std::int32_t a_arrangementGold)
 	{
 		Spouse s;
 		s.refID = a_actor->GetFormID();
@@ -425,6 +425,7 @@ namespace MM
 		s.incomeFromDay = s.marriedDay;
 		s.wasProtected = a_actor->GetActorRuntimeData().boolFlags.all(RE::Actor::BOOL_FLAGS::kProtected);
 		s.wasPotential = FactionRank(a_actor, Forms::Get().potentialMarriage) >= 0;
+		s.arrangementGold = a_arrangementGold;
 		list_.push_back(std::move(s));
 		auto& added = list_.back();
 		if (a_apply) Apply(added, true, true);
@@ -433,12 +434,13 @@ namespace MM
 		return added;
 	}
 
-	Spouse& Spouses::Marry(RE::Actor* a_actor, bool a_deferHome)
+	Spouse& Spouses::Marry(RE::Actor* a_actor, bool a_deferHome, std::int32_t a_arrangementGold)
 	{
 		std::scoped_lock l(lock_);
 		auto& f = Forms::Get();
 		auto* s = Find(a_actor->GetFormID());
-		if (!s) s = &Register(a_actor, false);
+		if (!s) s = &Register(a_actor, false, a_arrangementGold);
+		else s->arrangementGold = a_arrangementGold;
 		s->home = Home::kOwnHome;   // until they choose where to live (vanilla "where shall we live?" line)
 		SetRank(a_actor, f.newlywedFaction, 0);
 		SetRank(a_actor, f.askedFaction, -1);
@@ -717,7 +719,7 @@ namespace MM
 		}
 		if (finActor && !Find(finActor->GetFormID())) {
 			logger::info("Vanilla spouse found: {}", RefLabel(finActor));
-			Register(finActor);
+			Register(finActor, true, Courtship::Get().TakeVanillaArrangementGold());
 		}
 	}
 
@@ -971,6 +973,7 @@ namespace MM
 		if (!s) return false;
 
 		const std::string name = s->name;
+		const std::int32_t arrGold = s->arrangementGold;
 		if (actor) {
 			if (f.fin && FinSpouse(f.fin) == actor) {
 				StopAndReset(f.fin);
@@ -998,7 +1001,7 @@ namespace MM
 		Notify(fmt::format("You and {} are no longer married.", name));
 		std::erase_if(list_, [a_ref](const Spouse& x) { return x.refID == a_ref; });
 		if (actor) {
-			Divorce::Get().OnDivorced(actor, name);
+			Divorce::Get().OnDivorced(actor, name, arrGold);
 		}
 		return true;
 	}
@@ -1266,6 +1269,7 @@ namespace MM
 			a_intfc->WriteRecordData(s.homeChosenAt);
 			a_intfc->WriteRecordData(s.sffRecruitedAt);
 			a_intfc->WriteRecordData(static_cast<std::uint8_t>(s.homeFromSFF));
+			a_intfc->WriteRecordData(s.arrangementGold);
 			WriteString(a_intfc, s.name);
 		}
 		a_intfc->WriteRecordData(static_cast<std::uint32_t>(marriageable_.size()));
@@ -1280,7 +1284,7 @@ namespace MM
 		std::scoped_lock l(lock_);
 		list_.clear();
 		marriageable_.clear();
-		if (a_version != 1 && a_version != 2 && a_version != 3) {
+		if (a_version != 4) {
 			logger::warn("Unknown save record version {}", a_version);
 			return;
 		}
@@ -1289,22 +1293,20 @@ namespace MM
 		for (std::uint32_t i = 0; i < count; ++i) {
 			Spouse s;
 			std::int32_t home = 0;
-			std::uint8_t primary = 0, prot = 0, pot = 0, sff = 0, fromSff = 0;
+			std::uint8_t prot = 0, pot = 0, sff = 0, fromSff = 0;
 			RE::FormID old = 0;
 			a_intfc->ReadRecordData(old);
 			a_intfc->ReadRecordData(home);
-			if (a_version == 1) a_intfc->ReadRecordData(primary);
 			a_intfc->ReadRecordData(s.marriedDay);
 			a_intfc->ReadRecordData(s.lastMealDay);
 			a_intfc->ReadRecordData(s.incomeFromDay);
 			a_intfc->ReadRecordData(prot);
 			a_intfc->ReadRecordData(pot);
-			if (a_version >= 2) a_intfc->ReadRecordData(sff);
-			if (a_version >= 3) {
-				a_intfc->ReadRecordData(s.homeChosenAt);
-				a_intfc->ReadRecordData(s.sffRecruitedAt);
-				a_intfc->ReadRecordData(fromSff);
-			}
+			a_intfc->ReadRecordData(sff);
+			a_intfc->ReadRecordData(s.homeChosenAt);
+			a_intfc->ReadRecordData(s.sffRecruitedAt);
+			a_intfc->ReadRecordData(fromSff);
+			a_intfc->ReadRecordData(s.arrangementGold);
 			s.name = ReadString(a_intfc);
 			s.home = static_cast<Home>(std::clamp(home, -1, static_cast<std::int32_t>(Home::kTotal) - 1));
 			s.wasProtected = prot != 0;
@@ -1316,10 +1318,6 @@ namespace MM
 			} else {
 				logger::warn("Spouse {} ({:08X}) no longer exists", s.name, old);
 			}
-		}
-		if (a_version == 1) {
-			std::uint16_t knowStage = 0;   // 0.2.x: vanilla courtship knowledge stage, no longer used
-			a_intfc->ReadRecordData(knowStage);
 		}
 		std::uint32_t mcount = 0;
 		a_intfc->ReadRecordData(mcount);

@@ -50,6 +50,8 @@ ID = dict(
     NPC_Messenger=L(0x860), QUST_Messenger=L(0x861),
     PACK_MessengerFG=L(0x862), PACK_MessengerLeave=L(0x863),
     DIAL_MessengerGreet=L(0x864), DLBR_Messenger=L(0x865), INFO_MessengerGreet=L(0x866),
+    DIAL_MessengerBye=L(0x867), INFO_MessengerBye=L(0x868),
+    DIAL_MessengerIdle=L(0x869), INFO_MessengerIdle=L(0x86A),
 )
 BRANCH_BASE, TOPIC_BASE, INFO_BASE = 0x900, 0x940, 0xA00
 REMARRY_TIERS = 10
@@ -66,6 +68,9 @@ GLOB_GOLD_EARNED = 0x000D065B
 Q_RM, Q_WED, Q_FIN = 0x00074793, 0x0007404E, 0x00021382
 V_SCENE = 0x00074791
 MARAMAL_BLESSING = 0x00041F7D        # "Blessings of Mara upon you!" (voiced, Maramal)
+WICOURIER_GREET_INFO = 0x00039F79    # "I've been looking for you. Got something I'm supposed to deliver - your hands only."
+WICOURIER_BYE_INFO = 0x00039F81      # "Looks like that's it. Got to go."
+WICOURIER_IDLE_INFO = 0x00039F7A     # "Nope, sorry. Nothing."
 TEMPLE_CELL = 0x00016BD7
 WICOURIER_NPC = 0x00039F83           # WICourier NPC_ BaseID (template for Temple of Mara Messenger)
 KNOWN_REFR_IDS = {0x00039FB7}        # WICourierRef (REFR; must never be used as NPC_ TPLT)
@@ -109,6 +114,8 @@ TOPIC_EDID = {
     "Remarry": "SMMRemarry", "FIN_Divorce": "SMMSpDivorce", "FIN_DivorceYes": "SMMSpDivYes",
     "FIN_DivorceNo": "SMMSpDivNo", "PayAnnulment": "SMMPayAnnul",
     "MessengerGreet": "SMMMsgGreet",
+    "MessengerBye": "SMMMsgBye",
+    "MessengerIdle": "SMMMsgIdle",
 }
 
 
@@ -424,25 +431,53 @@ def build_dialogue(vm, voice_rows, info_map, topic_map):
         sub("EDID", zstr("SMMBranchPayAnnul")), sub("QNAM", u32(ID["QUST_Court"])), sub("TNAM", u32(0)),
         sub("DNAM", u32(1)), sub("SNAM", u32(ID["DIAL_PayAnnulment"]))]))
 
-    # Temple of Mara Messenger forcegreet line (paired with a silent .wav voice file so it never flashes past)
+    # Vanilla courier clone dialogue (voiced with real WICourier MaleYoungEager .fuz files)
     msg_conds = [
         ctda(F_GetIsID, ID["NPC_Messenger"], EQ, 1.0),
         ctda(F_GetStage, ID["QUST_Messenger"], EQ, 0.0),
         glob_c("GLOB_Enabled", EQ, 1.0),
     ]
     dial_items.append(Record("DIAL", ID["DIAL_MessengerGreet"], [
-        sub("EDID", zstr(TOPIC_EDID["MessengerGreet"])), sub("FULL", zstr("Temple of Mara Notice")),
+        sub("EDID", zstr(TOPIC_EDID["MessengerGreet"])), sub("FULL", zstr("Courier Delivery")),
         sub("PNAM", bytes.fromhex(bl["pnam"])), sub("BNAM", u32(ID["DLBR_Messenger"])), sub("QNAM", u32(ID["QUST_Messenger"])),
         sub("DATA", bytes.fromhex("00000000")), sub("SNAM", b"CUST"), sub("TIFC", u32(1))]))
     dial_items.append(Group(ID["DIAL_MessengerGreet"], 7, [
         simple_info(ID["INFO_MessengerGreet"],
-                    "Blessings of Mara. I have an official notice of marital annulment from the Temple of Mara.",
-                    msg_conds, enam=0x0201)]))  # Goodbye (0x0001) | Force Subtitle (0x0200)
+                    "I've been looking for you. Got something I'm supposed to deliver - your hands only.",
+                    msg_conds, enam=0x0001)]))  # Goodbye (0x0001) so DialogueMenu closes right after line
     info_map.append((ID["INFO_MessengerGreet"] & 0xFFF, "MessengerGreet"))
     topic_map.append((ID["DIAL_MessengerGreet"] & 0xFFF, "MessengerGreet"))
+    voice_rows.append((ID["INFO_MessengerGreet"] & 0xFFF, "SMMMsgQ", TOPIC_EDID["MessengerGreet"], WICOURIER_GREET_INFO, 1))
     dlbr.append(Record("DLBR", ID["DLBR_Messenger"], [
         sub("EDID", zstr("SMMBranchMsg")), sub("QNAM", u32(ID["QUST_Messenger"])), sub("TNAM", u32(0)),
         sub("DNAM", u32(1)), sub("SNAM", u32(ID["DIAL_MessengerGreet"]))]))
+
+    # Courier goodbye line spoken via ObjectReference.Say() after choice is processed
+    msg_post_conds = [
+        ctda(F_GetIsID, ID["NPC_Messenger"], EQ, 1.0),
+        ctda(F_GetStage, ID["QUST_Messenger"], GE, 10.0),
+        glob_c("GLOB_Enabled", EQ, 1.0),
+    ]
+    dial_items.append(Record("DIAL", ID["DIAL_MessengerBye"], [
+        sub("EDID", zstr(TOPIC_EDID["MessengerBye"])),
+        sub("PNAM", bytes.fromhex("00004842")), sub("QNAM", u32(ID["QUST_Messenger"])),
+        sub("DATA", bytes.fromhex("00000000")), sub("SNAM", b"CUST"), sub("TIFC", u32(1))]))
+    dial_items.append(Group(ID["DIAL_MessengerBye"], 7, [
+        simple_info(ID["INFO_MessengerBye"], "Looks like that's it. Got to go.", msg_post_conds, enam=0x0000)]))
+    info_map.append((ID["INFO_MessengerBye"] & 0xFFF, "MessengerBye"))
+    topic_map.append((ID["DIAL_MessengerBye"] & 0xFFF, "MessengerBye"))
+    voice_rows.append((ID["INFO_MessengerBye"] & 0xFFF, "SMMMsgQ", TOPIC_EDID["MessengerBye"], WICOURIER_BYE_INFO, 1))
+
+    # Courier post-delivery Hello/activate line ("Nope, sorry. Nothing.")
+    dial_items.append(Record("DIAL", ID["DIAL_MessengerIdle"], [
+        sub("EDID", zstr(TOPIC_EDID["MessengerIdle"])),
+        sub("PNAM", bytes.fromhex("00004842")), sub("QNAM", u32(ID["QUST_Messenger"])),
+        sub("DATA", bytes.fromhex("00074900")), sub("SNAM", b"HELO"), sub("TIFC", u32(1))]))
+    dial_items.append(Group(ID["DIAL_MessengerIdle"], 7, [
+        simple_info(ID["INFO_MessengerIdle"], "Nope, sorry. Nothing.", msg_post_conds, enam=0x0001)]))
+    info_map.append((ID["INFO_MessengerIdle"] & 0xFFF, "MessengerIdle"))
+    topic_map.append((ID["DIAL_MessengerIdle"] & 0xFFF, "MessengerIdle"))
+    voice_rows.append((ID["INFO_MessengerIdle"] & 0xFFF, "SMMMsgQ", TOPIC_EDID["MessengerIdle"], WICOURIER_IDLE_INFO, 1))
 
     assert next_info[0] <= 0xF00, "too many INFOs"
     return dial_items, dlbr, topic_ids
@@ -574,11 +609,11 @@ def build_packages(vm, topic_ids):
         Record("PACK", ID["PACK_FollowerWait"], make_package(vm, "Sandbox", "SMMFollowerWait", (NEAR_SELF, 0, 120), stage_conds=True, calm_sandbox=True, lock_interrupts=True, wed_phase_min=1)),
         Record("PACK", ID["PACK_MessengerFG"], make_package(
             vm, "ForceGreet", "SMMMessengerFG", None, quest=False, topic=ID["DIAL_MessengerGreet"],
-            forcegreet_radius=2200, lock_interrupts=True, preferred_speed=PKDT_SPEED_RUN,
+            forcegreet_radius=450, lock_interrupts=True, preferred_speed=PKDT_SPEED_RUN,
             custom_quest=ID["QUST_Messenger"], custom_conds=[ctda(F_GetStage, ID["QUST_Messenger"], EQ, 0.0)])),
         Record("PACK", ID["PACK_MessengerLeave"], make_package(
             vm, "LoverTravel", "SMMMessengerLeave", (ALIAS_LOC, 1, 0), quest=False, lock_interrupts=True,
-            custom_quest=ID["QUST_Messenger"], custom_conds=[ctda(F_GetStage, ID["QUST_Messenger"], EQ, 10.0)])),
+            custom_quest=ID["QUST_Messenger"], custom_conds=[ctda(F_GetStage, ID["QUST_Messenger"], EQ, 20.0)])),
         # spouses' "stay where they are" home (unchanged from 1.x)
         Record("PACK", ID["PACK_StayHere"], [sub("EDID", zstr("SMM_SandboxHere"))] + pack_subs(subs_of(vm["packages"]["Sandbox"]))),
     ]
@@ -658,10 +693,10 @@ def build_quests():
     for i in range(FOLLOWER_WAIT_COUNT):
         w += alias(FOLLOWER_WAIT_FIRST + i, "FollowerWait%02d" % (i + 1), OPT, [sub("ALPC", u32(ID["PACK_FollowerWait"]))])
 
-    # Small dedicated quest for the Temple of Mara annulment messenger
-    mq = [sub("EDID", zstr("SMMMsgQ")), sub("FULL", zstr("Temple of Mara Messenger")),
+    # Small dedicated quest for the annulment courier (stage 0=approach, 10=delivered/waiting, 20=leaving, 30=done)
+    mq = [sub("EDID", zstr("SMMMsgQ")), sub("FULL", zstr("Courier Delivery")),
           sub("DNAM", struct.pack("<HBBII", 0x0008, 70, 0, 0, 0)), sub("NEXT")]
-    for st in (0, 10, 20):
+    for st in (0, 10, 20, 30):
         mq += [sub("INDX", struct.pack("<HBB", st, 0, 0)), sub("QSDT", b"\x00")]
     mq += [sub("ANAM", u32(2))]
     mq += alias(0, "Messenger", OPT, [sub("ALPC", u32(ID["PACK_MessengerFG"])), sub("ALPC", u32(ID["PACK_MessengerLeave"]))])
@@ -670,8 +705,8 @@ def build_quests():
 
 
 def build_messenger_npc():
-    # Template from WICourier NPC_ BaseID (0x00039F83): inherit Traits, Stats, SpellList, AIData, Inventory,
-    # AttackData, Keywords (0x191B), keeping our own FULL name, no vanilla packages, and no vanilla script.
+    # 1:1 clone of vanilla WICourierNPC (0x00039F83): inherit Traits, Stats, SpellList, AIData, Inventory,
+    # AttackData, Keywords (0x191B), keeping our own FormID/FULL ("Courier"), no vanilla packages, and no vanilla script.
     acbs = struct.pack("<IhhHHHHhHhH", 0x00000012, 0, 0, 10, 0, 0, 100, 0, 0x191B, 0, 0)
     return Record("NPC_", ID["NPC_Messenger"], [
         sub("EDID", zstr("SMMMessenger")),
@@ -681,8 +716,8 @@ def build_messenger_npc():
         sub("RNAM", u32(RACE_NORD)),
         sub("CNAM", u32(CLASS_CITIZEN)),
         sub("VTCK", u32(VOICE_MALE_YOUNG_EAGER)),
-        sub("FULL", zstr("Temple of Mara Messenger")),
-        sub("SHRT", zstr("Messenger")),
+        sub("FULL", zstr("Courier")),
+        sub("SHRT", zstr("Courier")),
         sub("NAM6", f32(1.0)),
         sub("NAM7", f32(50.0)),
     ])
@@ -728,9 +763,10 @@ def build(vm):
 
     books = [
         note("BOOK_Annulment", "SMMAnnulmentNote", "Notice of Marital Annulment",
-             "By decree of the Temple of Mara,\n\n"
-             "Your former spouse has filed for formal marital annulment and claims half of your coin purse as settlement.\n\n"
-             "You may settle the debt immediately, pay Maramal in Riften within three days, or refuse and face the consequences."),
+             "Blessings of Mara.\n\n"
+             "By decree of the Temple of Mara, your former spouse has filed for formal marital annulment "
+             "and claims the marital settlement recorded when your wedding was arranged.\n\n"
+             "You may pay the settlement immediately, settle with Maramal in Riften, or refuse and face the consequences."),
         note("BOOK_ThugContract", "SMMThugContract", "Contract",
              "Find the Dragonborn out on the road and teach them a lesson for skipping out on their marital settlement.\n\n"
              "No need to be polite about it. Collect what you can."),

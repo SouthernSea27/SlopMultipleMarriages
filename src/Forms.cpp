@@ -135,6 +135,7 @@ namespace MM::Forms
 		r.messengerQuest = look.template operator()<RE::TESQuest>(MessengerQuest, "MessengerQuest");
 		r.messengerForceGreetPkg = look.template operator()<RE::TESPackage>(MessengerForceGreetPkg, "MessengerForceGreetPkg");
 		r.messengerLeavePkg = look.template operator()<RE::TESPackage>(MessengerLeavePkg, "MessengerLeavePkg");
+		r.messengerByeTopic = look.template operator()<RE::TESTopic>(MessengerByeTopic, "MessengerByeTopic");
 		r.stayHere = look.template operator()<RE::TESPackage>(SandboxHere, "SandboxHere");
 		r.guestFaction = look.template operator()<RE::TESFaction>(GuestFaction, "GuestFaction");
 		r.weddingQuest = look.template operator()<RE::TESQuest>(WeddingQuest, "WeddingQuest");

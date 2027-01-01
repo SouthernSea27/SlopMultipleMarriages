@@ -180,6 +180,8 @@ namespace MM::UI
 			RE::FormID    targetID{ 0 };
 			int           venueIndex{ 0 };
 			std::string   targetName;
+			std::int32_t  divorcePenalty{ 0 };
+			bool          divorcePenaltyLocked{ false };
 			std::uint64_t releaseGen{ 0 };
 		};
 
@@ -541,6 +543,8 @@ namespace MM::UI
 			Separator();
 			if (Button("Divorce...", ImVec2{ 0.0f, 0.0f })) {
 				RequestConfirm(a_state, ConfirmKind::kDivorce, ref, s.name);
+				a_state.confirm.divorcePenalty = Divorce::Get().ComputePenaltyForGold(s.arrangementGold);
+				a_state.confirm.divorcePenaltyLocked = s.arrangementGold >= 0;
 			}
 			ui::Tip("Open a confirmation dialog to end this marriage.");
 			(void)em;
@@ -570,12 +574,20 @@ namespace MM::UI
 				case DivorceDebt::State::kPendingCourier: {
 					const float hrs = std::max(0.0f, (d.triggerDay - now) * 24.0f);
 					status = hrs > 0.5f
-						? fmt::format("Temple messenger due in ~{:.0f} h", hrs)
-						: std::string("Temple messenger seeking you in town");
+						? fmt::format("Courier due in ~{:.0f} h", hrs)
+						: std::string("Courier seeking you in town");
 					break;
 				}
 				case DivorceDebt::State::kCourierSent:
-					status = "Temple messenger on the way";
+					status = "Courier on the way";
+					col = kYellow;
+					break;
+				case DivorceDebt::State::kAwaitingChoice:
+					status = "Awaiting decision";
+					col = kYellow;
+					break;
+				case DivorceDebt::State::kCourierAbandoned:
+					status = "Settle with Maramal / F8 (no thugs)";
 					col = kYellow;
 					break;
 				case DivorceDebt::State::kGracePeriod: {
@@ -708,10 +720,9 @@ namespace MM::UI
 		void DrawNextStep(const CourtshipStatus& st)
 		{
 			if (Divorce::Get().HasOpenDebt()) {
-				const auto debts = Divorce::Get().Snapshot();
-				if (!debts.empty()) {
-					TextColored(kYellow, "Settle your annulment with %s (%d gold) before marrying again.",
-						debts.front().name.c_str(), debts.front().amount);
+				const auto summary = Divorce::Get().DebtBlockSummary();
+				if (!summary.empty()) {
+					TextColored(kYellow, "%s", summary.c_str());
 					if (!st.vanillaUsed && st.vanillaAvailable) {
 						ui::HelpText("Note: the vanilla courtship quest is still active with no spouse left, so vanilla proposal dialogue is not controlled by this mod.");
 					}
@@ -828,8 +839,17 @@ namespace MM::UI
 				DrawGuestsRow(a_state, st);
 
 				Spacing();
+				const bool openDebt = Divorce::Get().HasOpenDebt();
+				if (openDebt) {
+					TextColored(kYellow, "On hold: %s", Divorce::Get().DebtBlockSummary().c_str());
+					Spacing();
+				}
+				BeginDisabled(openDebt);
 				if (Button("Arrange the wedding")) Task([]() { Courtship::Get().Arrange(); });
-				ui::Tip("Same as asking Maramal. The wedding is held from tomorrow and guests start walking there now.");
+				EndDisabled();
+				ui::Tip(openDebt
+					? "Settle your unpaid marital annulment with Maramal (or in the Spouses tab) before arranging a wedding."
+					: "Same as asking Maramal. The wedding is held from tomorrow and guests start walking there now.");
 				SameLine();
 				if (Button("Call off...")) {
 					RequestConfirm(a_state, ConfirmKind::kCallOff, 0, st.fiance);
@@ -838,11 +858,16 @@ namespace MM::UI
 			} else {
 				// kArranged, kGathering, kCeremony: status first and most prominent
 				if (stage == S::kArranged) {
-					const float wait = st.ceremonyDay - GameDaysPassed();
-					if (wait > 0.0f) {
-						TextColored(kYellow, "Wedding with %s is in %.0f hours or later. Go to the venue then.", st.fiance.c_str(), wait * 24.0f);
+					if (Divorce::Get().HasOpenDebt()) {
+						TextColored(kYellow, "Wedding with %s is on hold: %s",
+							st.fiance.c_str(), Divorce::Get().DebtBlockSummary().c_str());
 					} else {
-						TextColored(kYellow, "Today: go to the venue to marry %s.", st.fiance.c_str());
+						const float wait = st.ceremonyDay - GameDaysPassed();
+						if (wait > 0.0f) {
+							TextColored(kYellow, "Wedding with %s is in %.0f hours or later. Go to the venue then.", st.fiance.c_str(), wait * 24.0f);
+						} else {
+							TextColored(kYellow, "Today: go to the venue to marry %s.", st.fiance.c_str());
+						}
 					}
 				} else if (stage == S::kGathering) {
 					TextColored(kYellow, "Guests gathered: %d of %zu. Step up to the altar to begin the ceremony.",
@@ -1001,8 +1026,8 @@ namespace MM::UI
 					"Keep divorced spouses eligible for courtship. Turn off to prevent re-courting them.");
 
 				Check("Divorce penalties (annulment & thugs)", &c.divorcePenalties,
-					"Optional: a courier delivers an annulment notice ~1 day after divorce claiming half your gold. "
-					"Pay immediately, pay Maramal within 3 days (or via the F8 menu), or refuse to face wilderness thugs and ex-spouse lockout.");
+					"Optional: a courier delivers an annulment notice ~1 day after divorce for the settlement locked when the wedding was arranged. "
+					"Pay immediately (or settle with Maramal / F8 within 3 days if short on gold), or refuse to face wilderness thugs and permanent ex-spouse lockout.");
 				if (c.divorcePenalties) {
 					Indent(indentW);
 					ui::Row("Wilderness thug frequency (hours)");
@@ -1346,8 +1371,13 @@ namespace MM::UI
 						req.targetName.c_str(), rankStr, c.divorceKeepMarriageable ? "can" : "cannot");
 					if (c.divorcePenalties) {
 						Spacing();
-						TextColored(kYellow, "Divorce penalties are enabled: a courier will deliver an annulment claim for ~%d gold (half your gold).",
-							Divorce::Get().EstimatedPenalty());
+						if (req.divorcePenaltyLocked) {
+							TextColored(kYellow, "Divorce penalties are enabled: a courier will deliver an annulment claim for %d gold (locked when the wedding was arranged).",
+								req.divorcePenalty);
+						} else {
+							TextColored(kYellow, "Divorce penalties are enabled: a courier will deliver an annulment claim for %d gold.",
+								req.divorcePenalty);
+						}
 					}
 					Spacing();
 					const RE::FormID targetID = req.targetID;

@@ -72,6 +72,7 @@ namespace MM
 		void ForgetVenue(int a_index);                         // 1.. (the temple can't be removed)
 		void PreviewVenue(int a_index);                        // toggle 20s glowing preview orbs at the venue
 		void RefreshGlobals();                                 // re-sync courtship globals (e.g. after divorce debt changes)
+		std::int32_t TakeVanillaArrangementGold();             // consume gold snapshot locked at vanilla wedding arrangement
 
 		// any thread
 		[[nodiscard]] RE::Actor*      Fiance() const;
@@ -83,7 +84,7 @@ namespace MM
 		void Revert();
 
 	private:
-		void Engage(RE::Actor* a_actor);
+		void Engage(RE::Actor* a_actor, bool a_bypassDebtCheck = false);
 		void PayPermission();
 		void BeginGathering();
 		void StartCeremony();
@@ -129,6 +130,8 @@ namespace MM
 		int                     plannedVenue_{ 0 };
 		RE::FormID              officiant_{ 0 };               // 0 = Maramal
 		int                     venue_{ 0 };                   // venue of the arranged wedding
+		std::int32_t            arrangementGold_{ -1 };        // player gold locked when wedding was arranged (-1 = unset)
+		std::int32_t            vanillaArrangementGold_{ -1 }; // player gold locked when vanilla wedding was arranged (-1 = unset)
 		std::vector<RE::FormID> guests_;
 		std::vector<std::uint32_t> guestSlots_;                // alias ID parallel to guests_
 		std::vector<std::pair<std::string, std::string>> guestNames_;
@@ -152,6 +155,7 @@ namespace MM
 		bool                    gatheringCloseTriggered_{ false };
 		bool                    missingPrincipalNotified_{ false };
 		bool                    arrangedBlockLogged_{ false };
+		bool                    debtHoldNotified_{ false };
 		bool                    closingSpeechDone_{ false };
 		bool                    receptionCelebrated_{ false };
 		bool                    groundMarkersPlaced_{ false };

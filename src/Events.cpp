@@ -103,10 +103,13 @@ namespace MM::Events
 					if (a_event->opening) {
 						RE::FormID openSp = 0;
 						RE::FormID openInfo = 0;
+						RE::FormID curSp = 0;
 						if (auto* mtm = RE::MenuTopicManager::GetSingleton()) {
 							auto lastSp = mtm->lastSpeaker.get();
 							openSp = lastSp ? lastSp->GetFormID() : 0;
 							openInfo = mtm->lastTopicInfo ? mtm->lastTopicInfo->GetFormID() : 0;
+							auto sp = mtm->speaker.get();
+							curSp = sp ? sp->GetFormID() : 0;
 						}
 						{
 							std::scoped_lock l(g_claimLock);
@@ -116,10 +119,14 @@ namespace MM::Events
 							g_lastFiredKey = 0;
 						}
 						g_dialogueOpen.store(true, std::memory_order_relaxed);
+						if (curSp) {
+							Task([curSp]() { Divorce::Get().OnDialogueOpened(curSp); });
+						}
 					} else {
 						g_dialogueOpen.store(false, std::memory_order_relaxed);
 						Task([]() {
 							PollDialogue(true);
+							Divorce::Get().OnDialogueClosed();
 						});
 					}
 				}
@@ -159,20 +166,6 @@ namespace MM::Events
 									killerRef ? RE::TESForm::LookupByID<RE::Actor>(killerRef) : nullptr);
 							});
 						}
-					}
-				}
-				return RE::BSEventNotifyControl::kContinue;
-			}
-		};
-
-		class ContainerChangedSink : public RE::BSTEventSink<RE::TESContainerChangedEvent>
-		{
-		public:
-			RE::BSEventNotifyControl ProcessEvent(const RE::TESContainerChangedEvent* a_event, RE::BSTEventSource<RE::TESContainerChangedEvent>*) override
-			{
-				if (a_event && a_event->newContainer == 0x14 && a_event->itemCount > 0) {
-					if (auto* note = Forms::Get().annulmentNote; note && a_event->baseObj == note->GetFormID()) {
-						Task([]() { Divorce::Get().OnCourierNoteReceived(); });
 					}
 				}
 				return RE::BSEventNotifyControl::kContinue;
@@ -263,7 +256,6 @@ namespace MM::Events
 		static SpellCastSink        cast;
 		static DeathSink            death;
 		static SleepSink            sleep;
-		static ContainerChangedSink container;
 		static InputSink            input;
 		static MenuOpenCloseSink    menu;
 
@@ -271,7 +263,6 @@ namespace MM::Events
 			src->AddEventSink<RE::TESSpellCastEvent>(&cast);
 			src->AddEventSink<RE::TESDeathEvent>(&death);
 			src->AddEventSink<RE::TESSleepStopEvent>(&sleep);
-			src->AddEventSink<RE::TESContainerChangedEvent>(&container);
 		}
 		if (auto* ui = RE::UI::GetSingleton()) {
 			ui->AddEventSink<RE::MenuOpenCloseEvent>(&menu);
